@@ -1,0 +1,14 @@
+{
+  "appId": "com.waikarstack.zayo",
+  "appName": "ZAYO",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#F6F0E7"
+  },
+  "plugins": {
+    "FirebaseAuthentication": {
+      "skipNativeAuth": true,
+      "providers": ["google.com"]
+    }
+  }
+}
