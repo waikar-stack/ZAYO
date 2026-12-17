@@ -1,0 +1,99 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Check setup files
+        env:
+          KEYSTORE_B64: ${{ secrets.ZAYO_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.ZAYO_KEYSTORE_PASSWORD }}
+        run: |
+          [ -f google-services.json ] || { echo "::error::google-services.json is missing. Download it from Firebase (Project settings > Your apps > ZAYO Android) and upload it to the repo."; exit 1; }
+          [ -n "$KEYSTORE_B64" ] || { echo "::error::Secret ZAYO_KEYSTORE_BASE64 is missing (Settings > Secrets and variables > Actions)."; exit 1; }
+          [ -n "$KEYSTORE_PW" ] || { echo "::error::Secret ZAYO_KEYSTORE_PASSWORD is missing (Settings > Secrets and variables > Actions)."; exit 1; }
+
+      - name: Install Capacitor
+        run: npm install --no-audit --no-fund
+
+      - name: Copy web app into www
+        run: |
+          mkdir -p www
+          cp index.html firebase-config.js capacitor.js www/
+
+      - name: Create Android project
+        run: npx cap add android
+
+      - name: Configure Android project
+        run: |
+          cp google-services.json android/app/google-services.json
+          # Turn on native Google sign-in in the Firebase auth plugin
+          sed -i 's/^ext {/ext {\n    rgcfaIncludeGoogle = true/' android/variables.gradle
+          # Signing + version number from the build number
+          cat >> android/app/build.gradle <<'GRADLE'
+
+          android {
+              defaultConfig {
+                  versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
+                  versionName = "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+              }
+              signingConfigs {
+                  release {
+                      storeFile file("zayo-release.jks")
+                      storePassword System.getenv("ZAYO_KEYSTORE_PASSWORD")
+                      keyAlias "zayo"
+                      keyPassword System.getenv("ZAYO_KEYSTORE_PASSWORD")
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }
+              }
+          }
+          GRADLE
+          echo "${{ secrets.ZAYO_KEYSTORE_BASE64 }}" | base64 -d > android/app/zayo-release.jks
+
+      - name: Build signed APK
+        working-directory: android
+        env:
+          ZAYO_KEYSTORE_PASSWORD: ${{ secrets.ZAYO_KEYSTORE_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/ZAYO-1.0.${{ github.run_number }}.apk"
+
+      - name: Upload APK (Actions tab)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZAYO-1.0.${{ github.run_number }}
+          path: ZAYO-1.0.${{ github.run_number }}.apk
+
+      - name: Publish APK (Releases page)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: ZAYO 1.0.${{ github.run_number }}
+          body: Android build from commit ${{ github.sha }}. Download the .apk below on your phone to install or update.
+          files: ZAYO-1.0.${{ github.run_number }}.apk
+          make_latest: true
