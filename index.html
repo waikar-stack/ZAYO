@@ -1785,7 +1785,9 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   'use strict';
   const KEY = 'finora.v1'; // kept from before the ZAYO rebrand so saved data still loads
   const clean = (o) => JSON.parse(JSON.stringify(o, (k, v) => (k && k[0] === '_') ? undefined : v));
-  const metaOf = (state) => { const m = Object.assign({}, state); delete m.transactions; delete m._sampleSms; return clean(m); };
+  // Firestore can't store arrays inside arrays (e.g. envelope rules), so settings/goals/budgets etc. are saved as one JSON text field.
+  const metaOf = (state) => { const m = Object.assign({}, state); delete m.transactions; delete m._sampleSms; return { v: 2, json: JSON.stringify(clean(m)), updatedAt: new Date().toISOString() }; };
+  const metaIn = (d) => (d && typeof d.json === 'string') ? JSON.parse(d.json) : d;
 
   const LocalStore = {
     mode: 'local', user: null,
@@ -1849,7 +1851,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       const meta = await getDoc(this.ref('meta', 'state'));
       if (!meta.exists()) return null;
       const snap = await getDocs(collection(this.db, 'users', this.user.uid, 'transactions'));
-      const state = meta.data();
+      const state = metaIn(meta.data());
       state.transactions = snap.docs.map(d => d.data());
       return state;
     },
