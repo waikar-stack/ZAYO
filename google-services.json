@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "719458424390",
+    "project_id": "zayo---personal-finance",
+    "storage_bucket": "zayo---personal-finance.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:719458424390:android:801b2750071c7dc9cc1c47",
+        "android_client_info": {
+          "package_name": "com.waikarstack.zayo"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "719458424390-qosetm1uj72k91n081m2qlfvskdf42bi.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.waikarstack.zayo",
+            "certificate_hash": "8b7b6c29109e37dd7c01ded2e1425feebd620d31"
+          }
+        },
+        {
+          "client_id": "719458424390-n0jtndg3hd5uj5ih7a4vegt00ggu3p5t.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDw3won9rCV_hSQRXGQ-LW_jJWA-LND1fw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "719458424390-n0jtndg3hd5uj5ih7a4vegt00ggu3p5t.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
