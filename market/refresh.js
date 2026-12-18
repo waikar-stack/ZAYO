@@ -162,7 +162,7 @@ async function refreshOpportunities(got) {
   const opps = [];
   if (got.tbill91) opps.push({ id: 'cbk-tbill91', provider: 'Central Bank of Kenya', type: 'Treasury bill', name: '91-day Treasury bill', returnPct: got.tbill91.value, returnKind: 'historical', minInvestment: null, durationMonths: 3, duration: '91 days', risk: 'Low', liquidity: 'Medium', fees: null, taxNote: null, requirements: 'Buy through a CBK DhowCSD account or your bank. Check the current offer on the CBK site.', closingDate: null, asOf: got.tbill91.date, sourceUrl: 'https://www.centralbank.go.ke/treasury-bills-on-offer/', quote: got.tbill91.quote });
   if (got.deposit) opps.push({ id: 'cbk-deposit-avg', provider: 'Commercial banks (CBK average)', type: 'Fixed deposit', name: 'Bank deposits — average rate across banks', returnPct: got.deposit.value, returnKind: 'historical', minInvestment: null, durationMonths: null, duration: 'Varies by bank', risk: 'Low', liquidity: 'Medium', fees: null, taxNote: null, requirements: 'An average, not an offer. Ask your bank for its own rate.', closingDate: null, asOf: got.deposit.date, sourceUrl: 'https://www.centralbank.go.ke/', quote: got.deposit.quote });
-  for (const o of opps) await db.doc('marketOpportunities/' + o.id).set(Object.assign(o, { verified: true, source: domainOf(o.sourceUrl), fetchedAt: nowISO(), query: 'free' }));
+  for (const o of opps) await within(db.doc('marketOpportunities/' + o.id).set(Object.assign(o, { verified: true, source: domainOf(o.sourceUrl), fetchedAt: nowISO(), query: 'free' })), 20000);
   // Remove anything left over from the old AI collector
   const all = await db.collection('marketOpportunities').get(); const keep = new Set(opps.map(o => o.id));
   const b = db.batch(); let n = 0; all.docs.forEach(d => { if (!keep.has(d.id) && d.get('query') !== 'free') { b.delete(d.ref); n++; } }); if (n) await b.commit();
@@ -210,7 +210,7 @@ async function refreshNews() {
   }
   fresh.sort((a, b) => (b.verifiedSource - a.verifiedSource) || (a.publishedAt < b.publishedAt ? 1 : -1));
   const toSave = fresh.slice(0, 80);
-  for (let i = 0; i < toSave.length; i += 400) { const b = db.batch(); toSave.slice(i, i + 400).forEach(a => b.set(db.doc('marketNews/' + a.id), a, { merge: true })); await b.commit(); }
+  for (let i = 0; i < toSave.length; i += 400) { const b = db.batch(); toSave.slice(i, i + 400).forEach(a => b.set(db.doc('marketNews/' + a.id), a, { merge: true })); await within(b.commit(), 30000); }
   // Keep 45 days of news
   const old = await db.collection('marketNews').where('publishedAt', '<', new Date(Date.now() - 45 * 864e5).toISOString()).limit(400).get();
   if (!old.empty) { const b = db.batch(); old.docs.forEach(d => b.delete(d.ref)); await b.commit(); }
@@ -222,6 +222,9 @@ async function refreshNews() {
 async function main() {
   const t0 = Date.now();
   setTimeout(() => { console.error('::error::Run took over 8 minutes; stopping'); process.exit(1); }, 8 * 60e3).unref();
+  // Spark (free) plan allows 20,000 writes a day. If they're used up, writes stall — check first and stop cleanly.
+  try { await within(db.doc('marketMeta/heartbeat').set({ at: nowISO() }), 20000); }
+  catch (e) { console.log('::warning::Firestore is not accepting writes (the free daily write limit is probably used up; it resets at midnight US Pacific time, 11:00 in Nairobi). Will try again on the next run.'); process.exit(0); }
   const got = await refreshFigures(); console.log('figures:', Object.keys(got).length);
   console.log('opportunities:', await refreshOpportunities(got));
   console.log('news added:', await refreshNews());
