@@ -1287,17 +1287,25 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     { key: 'cbr', name: 'CBK policy rate', unit: '%', group: 'Rates' },
     { key: 'inflation', name: 'Inflation (year-on-year)', unit: '%', group: 'Prices' },
     { key: 'usdkes', name: 'USD/KES', unit: 'KES', group: 'Currency' },
+    { key: 'gbpkes', name: 'GBP/KES', unit: 'KES', group: 'Currency' },
+    { key: 'eurkes', name: 'EUR/KES', unit: 'KES', group: 'Currency' },
     { key: 'tbill91', name: '91-day T-bill yield', unit: '%', group: 'Rates' },
-    { key: 'tbill182', name: '182-day T-bill yield', unit: '%', group: 'Rates' },
-    { key: 'tbill364', name: '364-day T-bill yield', unit: '%', group: 'Rates' },
-    { key: 'bond10y', name: '10-year bond yield', unit: '%', group: 'Rates' },
+    { key: 'kesonia', name: 'KESONIA overnight rate', unit: '%', group: 'Rates' },
+    { key: 'lending', name: 'Average bank lending rate', unit: '%', group: 'Rates' },
+    { key: 'deposit', name: 'Average bank deposit rate', unit: '%', group: 'Rates' },
+    { key: 'savings', name: 'Average savings rate', unit: '%', group: 'Rates' },
     { key: 'nasi', name: 'NSE All Share Index', unit: 'pts', group: 'Markets' },
     { key: 'nse20', name: 'NSE 20 Share Index', unit: 'pts', group: 'Markets' },
+    { key: 'nse25', name: 'NSE 25 Share Index', unit: 'pts', group: 'Markets' },
     { key: 'petrol', name: 'Super petrol, Nairobi', unit: 'KES/L', group: 'Prices' },
     { key: 'diesel', name: 'Diesel, Nairobi', unit: 'KES/L', group: 'Prices' },
-    { key: 'gdp', name: 'GDP growth', unit: '%', group: 'Economy' },
-    { key: 'gold', name: 'Gold', unit: 'USD/oz', group: 'Markets' },
-    { key: 'fedrate', name: 'US Fed funds rate (upper)', unit: '%', group: 'Global' }
+    { key: 'kerosene', name: 'Kerosene, Nairobi', unit: 'KES/L', group: 'Prices' },
+    { key: 'fedrate', name: 'US Fed funds rate (upper)', unit: '%', group: 'Global' },
+    { key: 'tbill182', name: '182-day T-bill yield', unit: '%', group: 'Rates', manual: true },
+    { key: 'tbill364', name: '364-day T-bill yield', unit: '%', group: 'Rates', manual: true },
+    { key: 'bond10y', name: '10-year bond yield', unit: '%', group: 'Rates', manual: true },
+    { key: 'gdp', name: 'GDP growth', unit: '%', group: 'Economy', manual: true },
+    { key: 'gold', name: 'Gold', unit: 'USD/oz', group: 'Markets', manual: true }
   ];
   const OPP_TYPES = ['Treasury bill', 'Treasury bond', 'Infrastructure bond', 'Money market fund', 'Fixed deposit', 'NSE stock', 'REIT', 'ETF', 'SACCO', 'Global markets'];
   const RETURN_KINDS = { offer: 'Current offer', historical: 'Historical performance', indicative: 'Indicative return' };
@@ -1428,7 +1436,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     const h = [...(ind && ind.history || [])].filter(x => x.value != null).sort((a, b) => a.date < b.date ? -1 : 1);
     if (!h.length) return null;
     const last = h[h.length - 1], prev = h.length > 1 ? h[h.length - 2] : null;
-    return { value: last.value, date: last.date, source: last.source, sourceUrl: last.sourceUrl, verified: last.verified, prev, change: prev ? last.value - prev.value : null, history: h };
+    return { value: last.value, date: last.date, dateLabel: last.dateLabel, dateIsCheckDate: !!last.dateIsCheckDate, fetchedAt: last.fetchedAt, source: last.source, sourceUrl: last.sourceUrl, verified: last.verified, prev, change: prev ? last.value - prev.value : null, history: h };
   }
 
   function localAnalyst(state, q, today, ctx, market) {
@@ -3230,7 +3238,12 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     if (!st || st.mode !== 'firebase' || !st.loadMarket) return;
     if (U.cloud && !force) return;
     U.loading = true;
-    try { U.cloud = await st.loadMarket(); U.err = ''; } catch (e) { U.err = e.message || String(e); }
+    try { U.cloud = await st.loadMarket(); U.err = ''; }
+    catch (e) {
+      // Before the market data service and its rules are deployed, Firestore refuses these reads. That's expected, not an error.
+      if (/permission|insufficient/i.test(e.code || e.message || '')) { U.cloud = { notDeployed: true }; U.err = ''; }
+      else U.err = e.message || String(e);
+    }
     U.loading = false; render();
   }
 
@@ -3248,8 +3261,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     loadCloud();
     const M = market();
     const tabs = [['overview', 'Economy'], ['news', 'News'], ['opps', 'Opportunities'], ['portfolio', 'Portfolio'], ['analyst', 'Analyst']];
-    const status = M.live ? alertBox('g', `Live data from the ZAYO data service · last refreshed <b>${fresh(M.meta.lastRefresh)}</b>${M.meta.sources ? ' · ' + Object.values(M.meta.sources).filter(x => x.ok).length + '/' + Object.keys(M.meta.sources).length + ' sources OK' : ''}${U.loading ? ' · updating…' : ''}`)
-      : alertBox('i', `${getStore().mode === 'firebase' ? (U.loading ? 'Loading market data…' : 'The ZAYO data service has not published data yet (see README → Market data service).') : 'Live market data needs the ZAYO data service on Firebase.'} Until then this section shows only figures <b>you</b> add, each with its official source. ZAYO never invents rates, prices or news.`);
+    const status = M.live ? alertBox('g', `Live data · last refreshed <b>${fresh(M.meta.lastRefresh)}</b>${M.meta.sources ? ' · ' + Object.values(M.meta.sources).filter(x => x.ok).length + '/' + Object.keys(M.meta.sources).length + ' sources OK' : ''}${U.loading ? ' · updating…' : ''}`)
+      : alertBox('i', `${getStore().mode === 'firebase' ? (U.loading ? 'Loading market data…' : (U.cloud && U.cloud.notDeployed) ? 'Live market data is not switched on yet: the Firestore rules need read access to the market collections, and the Market data workflow needs its FIREBASE_SERVICE_ACCOUNT secret.' : 'Waiting for the first Market data run (GitHub → Actions → Market data). Figures and news refresh every 3 hours.') : 'Live market data needs the ZAYO data service on Firebase.'} Until then this section shows only figures <b>you</b> add, each with its official source. ZAYO never invents rates, prices or news.`);
     const body = { overview: vOverview, news: vNews, opps: vOpps, portfolio: vPortfolio, analyst: vAnalyst }[U.tab](Xc, M);
     return `<div class="chips" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="${U.tab === k ? 'on' : ''}" data-act="mkTab" data-t="${k}">${l}</button>`).join('')}</div>
       ${status}${U.err ? alertBox('r', 'Could not load market data: ' + esc(U.err)) : ''}
@@ -3257,11 +3270,16 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       <div class="tiny muted" style="margin:14px 2px">Educational information, not personalised financial advice. ZAYO does not buy, sell or subscribe to any investment for you. Check every figure with its official source before acting.</div>`;
   }
 
+  function indDate(d) {
+    if (d.dateIsCheckDate) return 'on ' + esc(d.source || 'source') + ' ' + dd(d.fetchedAt || d.date, { day: 'numeric', month: 'short' });
+    if (/^[A-Za-z]{3,9} \d{4}$/.test(d.dateLabel || '')) return esc(d.dateLabel);
+    return dd(d.date, { day: 'numeric', month: 'short', year: '2-digit' });
+  }
   function indCard(i, d) {
     if (!d) return `<div class="kpi" style="opacity:.6" data-act="mkAddInd" data-k="${i.key}"><div class="l">${esc(i.name)}</div><div class="v faint">—</div><div class="s">No data · tap to add</div></div>`;
     const ch = d.change; const up = ch > 0;
     return `<div class="kpi" data-act="mkInd" data-k="${i.key}"><div class="l">${esc(i.name)}</div><div class="v num">${i.unit === 'KES' ? '' : ''}${(+d.value).toLocaleString('en-KE', { maximumFractionDigits: i.unit === 'pts' || i.unit === 'USD/oz' ? 2 : 2 })}<span class="small muted"> ${esc(i.unit)}</span></div>
-      <div class="s">${ch != null ? `<span class="${i.key === 'inflation' || i.key === 'usdkes' || i.key === 'petrol' || i.key === 'diesel' ? (up ? 'neg' : 'pos') : (up ? 'pos' : 'neg')}">${up ? '▲' : ch < 0 ? '▼' : '•'} ${Math.abs(ch).toLocaleString('en-KE', { maximumFractionDigits: 2 })}</span> · ` : ''}${dd(d.date, { day: 'numeric', month: 'short', year: '2-digit' })}${d.verified === false ? ' · <span class="warn">unverified</span>' : ''}</div>
+      <div class="s">${ch != null ? `<span class="${['inflation', 'usdkes', 'gbpkes', 'eurkes', 'petrol', 'diesel', 'kerosene', 'lending'].includes(i.key) ? (up ? 'neg' : 'pos') : (up ? 'pos' : 'neg')}">${up ? '▲' : ch < 0 ? '▼' : '•'} ${Math.abs(ch).toLocaleString('en-KE', { maximumFractionDigits: 2 })}</span> · ` : ''}${indDate(d)}${d.verified === false ? ' · <span class="warn">unverified</span>' : ''}</div>
       ${d.history.length > 1 ? `<div style="height:34px;margin-top:4px"><canvas id="sp_${i.key}"></canvas></div>` : ''}</div>`;
   }
   function vOverview(Xc, M) {
