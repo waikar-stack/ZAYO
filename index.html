@@ -231,6 +231,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     'Health': ['Medical', 'Pharmacy', 'Medical insurance'],
     'Financial': ['Loan repayment', 'Fuliza repayment', 'Fuliza charges', 'M-PESA charges', 'Bank charges', 'Insurance premium'],
     'Family': ['Family support', 'Gifts & occasions'],
+    'Children': ['Diapers & wipes', 'Formula & baby food', 'Baby supplies & clothing', 'Childcare & nanny', 'Clinic & vaccines', 'Toys & activities', 'Other child costs'],
     'Lifestyle': ['Entertainment', 'Shopping', 'Personal care', 'Subscriptions', 'Fitness'],
     'Savings': ['Emergency fund', 'Short-term savings', 'Long-term savings'],
     'Investments': ['Money market fund', 'Treasury bills', 'Stocks', 'Other investments'],
@@ -239,7 +240,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   };
   const CATEGORY_COLORS = {
     Food: '#C08A4E', Transport: '#5F7F6E', Housing: '#1F3D2F', Utilities: '#7E9C8A', Education: '#8C6A4F',
-    Health: '#B9776B', Financial: '#B5483D', Family: '#D4A373', Lifestyle: '#A0522D', Savings: '#3F7D58',
+    Health: '#B9776B', Financial: '#B5483D', Family: '#D4A373', Children: '#E3A857', Lifestyle: '#A0522D', Savings: '#3F7D58',
     Investments: '#6B8F71', Other: '#B3A899', Income: '#3F7D58', Transfer: '#9A8C7A'
   };
   // Categories that are not "spending"
@@ -255,6 +256,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     { id: 'utilities', name: 'Utilities', group: 'Essential', match: [['Utilities', 'Electricity'], ['Utilities', 'Water'], ['Utilities', 'TV'], ['Utilities', 'Airtime & data'], ['Housing', 'Repairs & maintenance'], ['Housing', 'Household items']] },
     { id: 'internet', name: 'Internet', group: 'Essential', match: [['Utilities', 'Internet']] },
     { id: 'school', name: 'School fees', group: 'Essential', match: [['Education', '*']] },
+    { id: 'children', name: 'Children', group: 'Essential', match: [['Children', '*']] },
     { id: 'loans', name: 'Loans & credit', group: 'Obligations', match: [['Financial', 'Loan repayment'], ['Financial', 'Fuliza charges'], ['Financial', 'M-PESA charges'], ['Financial', 'Bank charges']] },
     { id: 'insurance', name: 'Insurance', group: 'Obligations', match: [['Financial', 'Insurance premium'], ['Health', 'Medical insurance']] },
     { id: 'family', name: 'Family support', group: 'Obligations', match: [['Family', '*']] },
@@ -273,6 +275,12 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 
   // Keyword dictionary for merchant-based classification. Order matters: first match wins.
   const MERCHANTS = [
+    [/\b(PAMPERS|HUGGIES|SOFTCARE|MOLFIX|SNUGGY|BEBEM|DIAPERS?|NAPPIES|BABY ?WIPES)/, 'Children', 'Diapers & wipes'],
+    [/\b(LACTOGEN|SIMILAC|NAN ?(PRO|OPTIPRO|1|2|3)?\b|S-?26|APTAMIL|CERELAC|BEBELAC|INFANT FORMULA|BABY FOOD)/, 'Children', 'Formula & baby food'],
+    [/\b(DAY ?CARE|CRECHE|CHILD ?CARE|PLAYGROUP|NANNY|BABY ?SITTER)/, 'Children', 'Childcare & nanny'],
+    [/\b(PAEDIATRIC|PEDIATRIC|GERTRUDE|CHILDRENS HOSPITAL|WELL BABY|IMMUNI[SZ]ATION)/, 'Children', 'Clinic & vaccines'],
+    [/\b(TOY ?S?HOP|TOYS|TOY WORLD|KIDS ZONE|PLAY ?LAND)/, 'Children', 'Toys & activities'],
+    [/\b(BABY|BABIES|TOTO|KIDS|MOTHERCARE|LITTLE ANGELS|BABY ?SHOP)/, 'Children', 'Baby supplies & clothing'],
     [/\b(NAIVAS|QUICK ?MART|CARREFOUR|CHANDARANA|MAJID|CLEANSHELF|MAGUNAS|EASTMATT|SUPERMARKET|MINI ?MART|GROCER)/, 'Food', 'Groceries'],
     [/\b(JAVA|KFC|ARTCAFFE|CHICKEN INN|PIZZA|CAFE|RESTAURANT|GALITOS|BIG SQUARE|KILIMANJARO|MAMA OLIECH|NYAMA|EATERY|BURGER|DIMINOS|DOMINOS|SIMBISA)/, 'Food', 'Eating out'],
     [/\b(UBER|BOLT|LITTLE ?CAB|FARAS|YEGO)/, 'Transport', 'Ride-hailing'],
@@ -754,7 +762,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   function lastPayday(settings, today) { const n = nextPayday(settings, today); const p = addMonths(monthStart(n), -1); return new Date(p.getFullYear(), p.getMonth(), Math.min(settings.payday || 25, daysInMonth(p))); }
 
   // ---------- Spending patterns ----------
-  const COMMITTED = new Set(['Housing›Rent', 'Financial›Loan repayment', 'Utilities›Internet', 'Utilities›TV', 'Education›School fees', 'Financial›Insurance premium', 'Health›Medical insurance', 'Family›Family support', 'Lifestyle›Fitness', 'Lifestyle›Subscriptions']);
+  const COMMITTED = new Set(['Housing›Rent', 'Financial›Loan repayment', 'Utilities›Internet', 'Utilities›TV', 'Education›School fees', 'Financial›Insurance premium', 'Health›Medical insurance', 'Family›Family support', 'Lifestyle›Fitness', 'Lifestyle›Subscriptions', 'Children›Childcare & nanny']);
   const isCommitted = (it) => COMMITTED.has(it.category + '›' + it.subcategory);
   /** Average daily discretionary spend over lookback days, excluding scheduled commitments categories. */
   function avgDailyDiscretionary(state, today, lookback) {
@@ -1012,7 +1020,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     const eg = (state.goals || []).find(g => g.isEmergency && g.status !== 'deleted');
     const fund = eg ? eg.saved : bal.savings;
     const h = categoryHistory(state, today, 3);
-    const essentials = ['Housing', 'Food', 'Transport', 'Utilities', 'Education', 'Financial', 'Health'];
+    const essentials = ['Housing', 'Food', 'Transport', 'Utilities', 'Education', 'Financial', 'Health', 'Children'];
     const monthly = mean(h.months.map(k => essentials.reduce((s, c) => s + ((h.byCat[c] || {})[k] || 0), 0)));
     return { fund, monthlyEssentials: round2(monthly), months: monthly ? fund / monthly : 0, target: (state.settings && state.settings.emergencyMonths) || 3 };
   }
@@ -1126,7 +1134,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   // ---------- Assistant (rule-based over real data) ----------
   function findCategory(q) {
     q = q.toLowerCase();
-    const syn = { food: ['Food'], groceries: ['Food', 'Groceries'], 'eating out': ['Food', 'Eating out'], lunch: ['Food', 'Eating out'], transport: ['Transport'], fuel: ['Transport', 'Fuel'], matatu: ['Transport', 'Matatu & bus'], uber: ['Transport', 'Ride-hailing'], rent: ['Housing', 'Rent'], electricity: ['Utilities', 'Electricity'], kplc: ['Utilities', 'Electricity'], tokens: ['Utilities', 'Electricity'], water: ['Utilities', 'Water'], internet: ['Utilities', 'Internet'], wifi: ['Utilities', 'Internet'], airtime: ['Utilities', 'Airtime & data'], utilities: ['Utilities'], school: ['Education'], education: ['Education'], health: ['Health'], medical: ['Health'], loan: ['Financial', 'Loan repayment'], fuliza: ['Financial', 'Fuliza charges'], charges: ['Financial', 'M-PESA charges'], fees: ['Financial', 'M-PESA charges'], family: ['Family'], entertainment: ['Lifestyle', 'Entertainment'], shopping: ['Lifestyle', 'Shopping'], lifestyle: ['Lifestyle'], subscriptions: ['Lifestyle', 'Subscriptions'], tv: ['Utilities', 'TV'], insurance: ['Financial', 'Insurance premium'], gym: ['Lifestyle', 'Fitness'] };
+    const syn = { baby: ['Children'], babies: ['Children'], children: ['Children'], kids: ['Children'], child: ['Children'], diapers: ['Children', 'Diapers & wipes'], diaper: ['Children', 'Diapers & wipes'], pampers: ['Children', 'Diapers & wipes'], formula: ['Children', 'Formula & baby food'], nanny: ['Children', 'Childcare & nanny'], daycare: ['Children', 'Childcare & nanny'], food: ['Food'], groceries: ['Food', 'Groceries'], 'eating out': ['Food', 'Eating out'], lunch: ['Food', 'Eating out'], transport: ['Transport'], fuel: ['Transport', 'Fuel'], matatu: ['Transport', 'Matatu & bus'], uber: ['Transport', 'Ride-hailing'], rent: ['Housing', 'Rent'], electricity: ['Utilities', 'Electricity'], kplc: ['Utilities', 'Electricity'], tokens: ['Utilities', 'Electricity'], water: ['Utilities', 'Water'], internet: ['Utilities', 'Internet'], wifi: ['Utilities', 'Internet'], airtime: ['Utilities', 'Airtime & data'], utilities: ['Utilities'], school: ['Education'], education: ['Education'], health: ['Health'], medical: ['Health'], loan: ['Financial', 'Loan repayment'], fuliza: ['Financial', 'Fuliza charges'], charges: ['Financial', 'M-PESA charges'], fees: ['Financial', 'M-PESA charges'], family: ['Family'], entertainment: ['Lifestyle', 'Entertainment'], shopping: ['Lifestyle', 'Shopping'], lifestyle: ['Lifestyle'], subscriptions: ['Lifestyle', 'Subscriptions'], tv: ['Utilities', 'TV'], insurance: ['Financial', 'Insurance premium'], gym: ['Lifestyle', 'Fitness'] };
     const keys = Object.keys(syn).sort((a, b) => b.length - a.length);
     for (const k of keys) if (q.includes(k)) return syn[k];
     for (const c of Object.keys(CATEGORIES)) if (q.includes(c.toLowerCase())) return [c];
@@ -2072,6 +2080,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   function normalize(s) {
     const d = { people: [], portfolio: [], investProfile: { objective: 'Grow wealth', horizonYears: 3, risk: 'Medium', liquidity: 'Medium' }, userMarket: { news: [], indicators: {}, opps: [], events: [] }, settings: {}, accounts: [], transactions: [], rules: {}, envelopes: clone(C.DEFAULT_ENVELOPES), templates: [], allocations: [], budgets: [], goals: [], events: [], assets: [], liabilities: [], audit: [] };
     s = Object.assign(d, s || {});
+    // add envelopes introduced in newer versions (e.g. Children) to existing users
+    C.DEFAULT_ENVELOPES.forEach((e, i) => { if (!s.envelopes.some(x => x.id === e.id)) s.envelopes.splice(Math.min(i, s.envelopes.length), 0, clone(e)); });
     s.settings = Object.assign({ tax: Object.assign({}, C.DEFAULT_TAX) }, s.settings);
     s.settings = Object.assign({ name: '', payday: 25, expectedSalary: 0, emergencyMonths: 3, buffer: 1000, autoAllocate: true, allocMin: 1000, currency: 'KES' }, s.settings);
     return s;
