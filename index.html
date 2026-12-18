@@ -3204,6 +3204,107 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 
 </script>
 <script>
+/**
+ * ZAYO free market-data parsers. Each reads an official page's HTML directly (no AI, no paid API).
+ * If a figure isn't found exactly where expected, it is skipped — never guessed.
+ */
+{
+const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+const pad = (n) => String(n).padStart(2, '0');
+const num = (s) => { const v = Number(String(s).replace(/,/g, '')); return isFinite(v) ? v : null; };
+
+/** "08 Dec 2026" | "Oct 2026" | "18 December 2026" | "16-DEC-26" | "December 10" + year → YYYY-MM-DD */
+function toISO(s, year) {
+  s = String(s || '').trim();
+  let m = /^(\d{1,2})[\s-]+([A-Za-z]{3,9})[\s-]+(\d{2,4})$/.exec(s);
+  if (m) { const mo = MONTHS[m[2].slice(0, 3).toLowerCase()]; let y = +m[3]; if (y < 100) y += 2000; return mo ? `${y}-${pad(mo)}-${pad(m[1])}` : null; }
+  m = /^([A-Za-z]{3,9})\s+(\d{4})$/.exec(s);
+  if (m) { const mo = MONTHS[m[1].slice(0, 3).toLowerCase()]; return mo ? `${m[2]}-${pad(mo)}-01` : null; }
+  m = /^([A-Za-z]{3,9})\s+(\d{1,2})$/.exec(s);
+  if (m && year) { const mo = MONTHS[m[1].slice(0, 3).toLowerCase()]; return mo ? `${year}-${pad(mo)}-${pad(m[2])}` : null; }
+  return null;
+}
+
+/** CBK home page: Key Rates table and the daily exchange-rate widget. */
+function parseCBK(html) {
+  const out = {};
+  const KEYS = { 'CBR': 'cbr', 'KESONIA': 'kesonia', '91-Day T-Bill': 'tbill91', 'Inflation Rate': 'inflation', 'Lending Rate': 'lending', 'Deposit Rate': 'deposit', 'Savings Rate': 'savings' };
+  const re = /<td class="krm-name">([^<]+)<\/td>\s*<td class="krm-value">\s*([\d.,]+)\s*%\s*<\/td>\s*<td class="krm-date">([^<]+)<\/td>/g;
+  let m;
+  while ((m = re.exec(html))) {
+    const key = KEYS[m[1].trim()]; const value = num(m[2]); const date = toISO(m[3]);
+    if (key && value != null && date && !out[key]) out[key] = { value, date, quote: `${m[1].trim()} ${m[2].trim()} % ${m[3].trim()}`, dateLabel: m[3].trim() };
+  }
+  const fxAt = html.indexOf('forex-widget');
+  if (fxAt >= 0) {
+    const seg = html.slice(fxAt, fxAt + 30000);
+    const dm = /View More Exchange Rates[\s\S]{0,3000}?(\d{1,2} [A-Z][a-z]+ 20\d\d)/.exec(seg);
+    const date = dm ? toISO(dm[1]) : null;
+    const FX = { 'US DOLLAR': 'usdkes', 'STERLING POUND': 'gbpkes', 'EURO': 'eurkes' };
+    for (const [label, key] of Object.entries(FX)) {
+      const r = new RegExp('>\\s*' + label + '\\s*</span>[\\s\\S]{0,400}?forex-widget-rate">\\s*([\\d.,]+)\\s*<').exec(seg);
+      const value = r ? num(r[1]) : null;
+      if (value != null && date) out[key] = { value, date, quote: `${label} ${r[1]}`, dateLabel: dm[1] };
+    }
+  }
+  return out;
+}
+
+/** NSE home page: Market Statistics Summary (NASI, NSE 20, NSE 25). */
+function parseNSE(html) {
+  const out = {};
+  const dm = /Statistics As of\s*(\d{1,2}-[A-Za-z]{3}-\d{2,4})/.exec(html);
+  const date = dm ? toISO(dm[1]) : null;
+  if (!date) return out;
+  const IDX = { 'NSE ALL SHARE INDEX': 'nasi', 'NSE 20 SHARE INDEX': 'nse20', 'NSE 25 SHARE INDEX': 'nse25' };
+  for (const [label, key] of Object.entries(IDX)) {
+    const r = new RegExp('<h3>\\s*' + label + '\\s*</h3>[\\s\\S]{0,300}?<p>\\s*([\\d,.]+)').exec(html);
+    const value = r ? num(r[1]) : null;
+    if (value != null) out[key] = { value, date, quote: `${label} ${r[1]}`, dateLabel: dm[1] };
+  }
+  return out;
+}
+
+/** EPRA home page: fuel price ticker (Nairobi). EPRA shows no date there, so the date is the day it was checked. */
+function parseEPRA(html, checkedOn) {
+  const out = {};
+  const FUEL = { 'Nairobi PMS': 'petrol', 'Nairobi AGO': 'diesel', 'Nairobi IK': 'kerosene' };
+  for (const [label, key] of Object.entries(FUEL)) {
+    const r = new RegExp(label + '\\s+([\\d.,]+)').exec(html);
+    const value = r ? num(r[1]) : null;
+    if (value != null && value > 20 && value < 1000) out[key] = { value, date: checkedOn, quote: `${label} ${r[1]}`, dateLabel: 'shown on ' + checkedOn, dateIsCheckDate: true };
+  }
+  return out;
+}
+
+/** Federal Reserve: latest FOMC target-range change (upper bound). */
+function parseFed(html) {
+  const m = /<h4>\s*(20\d\d)\s*<\/h4>[\s\S]{0,3000}?<tbody>\s*<tr>\s*<td[^>]*>\s*([A-Za-z]+ \d{1,2})\*?\s*<\/td>(?:\s*<td[^>]*>[^<]*<\/td>){2}\s*<td[^>]*>\s*([\d.]+)\s*-\s*([\d.]+)\s*<\/td>/.exec(html);
+  if (!m) return {};
+  const date = toISO(m[2], m[1]); const value = num(m[4]);
+  return date && value != null ? { fedrate: { value, date, quote: `${m[2]} ${m[1]}: ${m[3]}-${m[4]}`, dateLabel: `${m[2]}, ${m[1]}` } } : {};
+}
+
+/** CBK home page "Recent News and Events" → news items (official, so verified). */
+function parseCBKNews(html) {
+  const items = [];
+  const clean = (s) => String(s).replace(/<[^>]+>/g, ' ').replace(/&#8217;|&rsquo;|&#039;/g, "'").replace(/&#8211;|&ndash;/g, '–').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+  const re = /tabbed-posts-category">\s*([^<]+?)\s*<\/span>\s*<span class="tabbed-posts-date">\s*([^<]+?)\s*<\/span>[\s\S]{0,400}?tabbed-posts-post-title[^>]*>\s*<a href="(https:\/\/(?:www\.)?centralbank\.go\.ke\/[^"]+)"[^>]*>([\s\S]{0,300}?)<\/a>/g;
+  let m;
+  while ((m = re.exec(html))) {
+    const title = clean(m[4]); const d = new Date(clean(m[2]) + ' 12:00 GMT+0300');
+    if (title.length < 5 || isNaN(d)) continue;
+    items.push({ title, url: m[3], publishedAt: d.toISOString(), section: clean(m[1]) });
+  }
+  return items.filter((x, i, a) => a.findIndex(y => y.url === x.url) === i);
+}
+
+const ZayoParsers = { toISO, parseCBK, parseNSE, parseEPRA, parseFed, parseCBKNews };
+if (typeof module !== 'undefined' && module.exports) module.exports = ZayoParsers;
+else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
+
+}
+
 /* ZAYO — Module 10: Market & Wealth Intelligence (UI). Loaded after app.js helpers via window.FinUI. */
 (function () {
   'use strict';
@@ -3219,19 +3320,69 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   const safeUrl = (u) => /^https:\/\//i.test(u || '') ? u : '';
   const srcLink = (u, label) => safeUrl(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(label || host(u))}</a>` : '<span class="faint">no link</span>';
 
+
+  // ---------- Live figures read by the phone itself (Android app) ----------
+  // CBK and EPRA block cloud servers, so the app reads these public pages directly from the phone, like its browser would.
+  const P = window.ZayoParsers;
+  const PHONE_SOURCES = [
+    { url: 'https://www.centralbank.go.ke/', parse: (h) => P.parseCBK(h) },
+    { url: 'https://www.nse.co.ke/', parse: (h) => P.parseNSE(h) },
+    { url: 'https://www.epra.go.ke/', parse: (h) => P.parseEPRA(h, C.dateOnly(new Date())) }
+  ];
+  const phoneMarket = () => { const S = getS(); S.phoneMarket = S.phoneMarket || { indicators: {}, status: {}, at: null }; return S.phoneMarket; };
+  function phoneHttp() { const Cap = window.Capacitor; if (!P || !Cap || !Cap.isNativePlatform || !Cap.isNativePlatform()) return null; return (Cap.Plugins && Cap.Plugins.CapacitorHttp) || null; }
+  async function phoneRefresh(force) {
+    const http = phoneHttp(); if (!http || U.phoneBusy) return;
+    const pm = phoneMarket();
+    if (!force && pm.at && Date.now() - new Date(pm.at).getTime() < 3 * 3600e3) return;
+    U.phoneBusy = true;
+    for (const s of PHONE_SOURCES) {
+      const key = host(s.url);
+      try {
+        const r = await http.request({ url: s.url, method: 'GET', headers: { 'User-Agent': navigator.userAgent, Accept: 'text/html' }, responseType: 'text' });
+        if (r.status < 200 || r.status >= 300) throw new Error('HTTP ' + r.status);
+        const found = s.parse(typeof r.data === 'string' ? r.data : String(r.data || '')); const keys = Object.keys(found);
+        keys.forEach(k => {
+          const f = found[k]; const arr = pm.indicators[k] = pm.indicators[k] || [];
+          const pt = { value: f.value, date: f.date, dateLabel: f.dateLabel || f.date, dateIsCheckDate: !!f.dateIsCheckDate, source: key, sourceUrl: s.url, verified: true, quote: f.quote, fetchedAt: new Date().toISOString(), viaPhone: true };
+          const last = arr[arr.length - 1];
+          if (f.dateIsCheckDate && last && last.value === pt.value) last.fetchedAt = pt.fetchedAt;
+          else { const i = arr.findIndex(x => x.date === pt.date); if (i >= 0) arr[i] = pt; else arr.push(pt); }
+          arr.sort((a, b) => a.date < b.date ? -1 : 1); if (arr.length > 120) arr.splice(0, arr.length - 120);
+        });
+        pm.status[key] = keys.length ? { ok: true, items: keys.length, at: new Date().toISOString() } : { ok: false, error: 'page layout changed', at: new Date().toISOString() };
+      } catch (e) { pm.status[key] = { ok: false, error: String(e.message || e).slice(0, 120), at: new Date().toISOString() }; }
+    }
+    pm.at = new Date().toISOString(); U.phoneBusy = false;
+    persist([]); render();
+  }
+  /** Opportunities built only from official CBK figures (same as the cloud collector). */
+  function oppsFromFigures(ind) {
+    const last = (k) => { const a = ind[k] || []; return a[a.length - 1]; }; const out = [];
+    const t = last('tbill91'), d = last('deposit');
+    if (t) out.push({ id: 'cbk-tbill91', provider: 'Central Bank of Kenya', type: 'Treasury bill', name: '91-day Treasury bill', returnPct: t.value, returnKind: 'historical', minInvestment: null, durationMonths: 3, duration: '91 days', risk: 'Low', liquidity: 'Medium', requirements: 'Buy through a CBK DhowCSD account or your bank. Check the current offer on the CBK site.', asOf: t.date, sourceUrl: 'https://www.centralbank.go.ke/treasury-bills-on-offer/', source: 'centralbank.go.ke', verified: true });
+    if (d) out.push({ id: 'cbk-deposit-avg', provider: 'Commercial banks (CBK average)', type: 'Fixed deposit', name: 'Bank deposits — average rate across banks', returnPct: d.value, returnKind: 'historical', minInvestment: null, duration: 'Varies by bank', risk: 'Low', liquidity: 'Medium', requirements: 'An average, not an offer. Ask your bank for its own rate.', asOf: d.date, sourceUrl: 'https://www.centralbank.go.ke/', source: 'centralbank.go.ke', verified: true });
+    return out;
+  }
+
   /** Merge cloud data (ZAYO data service) with what the user entered themselves. Every item carries source + date. */
   function market() {
-    const c = U.cloud || {}; const u = um();
+    const c = U.cloud || {}; const u = um(); const pm = phoneMarket();
     const indicators = {};
     C.INDICATORS.forEach(i => {
-      const h = [].concat((c.indicators && c.indicators[i.key] && c.indicators[i.key].history) || [], (u.indicators[i.key] || []).map(x => Object.assign({ mine: true }, x)));
+      const all = [].concat((c.indicators && c.indicators[i.key] && c.indicators[i.key].history) || [], (pm.indicators[i.key] || []), (u.indicators[i.key] || []).map(x => Object.assign({ mine: true }, x)));
+      const byDate = new Set(); const h = all.filter(x => { if (byDate.has(x.date)) return false; byDate.add(x.date); return true; }); // official copies first
       if (h.length) indicators[i.key] = { history: h };
     });
     const seen = new Set();
     const news = [].concat(c.news || [], (u.news || []).map(x => Object.assign({ mine: true }, x))).filter(n => { const k = (n.url || n.title || '').toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).sort((a, b) => (a.publishedAt || '') < (b.publishedAt || '') ? 1 : -1);
-    const opps = [].concat(c.opps || [], (u.opps || []).map(x => Object.assign({ mine: true }, x)));
+    const cloudOpps = c.opps || [];
+    const phoneOpps = oppsFromFigures(pm.indicators).filter(o => !cloudOpps.some(x => x.id === o.id && (x.asOf || '') >= o.asOf));
+    const opps = [].concat(cloudOpps.filter(x => !phoneOpps.some(o => o.id === x.id)), phoneOpps, (u.opps || []).map(x => Object.assign({ mine: true }, x)));
     const events = [].concat(c.events || [], (u.events || []).map(x => Object.assign({ mine: true }, x)));
-    return { indicators, news, opps, events, meta: c.meta || null, commentary: c.commentary || null, live: !!(c.meta && c.meta.lastRefresh) };
+    const times = [c.meta && c.meta.lastRefresh, pm.at].filter(Boolean).sort();
+    const sources = Object.assign({}, (c.meta && c.meta.sources) || {}, Object.fromEntries(Object.entries(pm.status || {}).map(([k, v]) => ['phone:' + k, v])));
+    return { indicators, news, opps, events, meta: c.meta || null, commentary: c.commentary || null, lastRefresh: times[times.length - 1] || null, sources, live: !!times.length };
   }
   async function loadCloud(force) {
     const st = getStore();
@@ -3258,10 +3409,10 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 
   // ---------- Views ----------
   function view(Xc) {
-    loadCloud();
+    loadCloud(); phoneRefresh();
     const M = market();
     const tabs = [['overview', 'Economy'], ['news', 'News'], ['opps', 'Opportunities'], ['portfolio', 'Portfolio'], ['analyst', 'Analyst']];
-    const status = M.live ? alertBox('g', `Live data · last refreshed <b>${fresh(M.meta.lastRefresh)}</b>${M.meta.sources ? ' · ' + Object.values(M.meta.sources).filter(x => x.ok).length + '/' + Object.keys(M.meta.sources).length + ' sources OK' : ''}${U.loading ? ' · updating…' : ''}`)
+    const status = M.live ? alertBox('g', `Live data · last refreshed <b>${fresh(M.lastRefresh)}</b>${Object.keys(M.sources).length ? ' · ' + Object.values(M.sources).filter(x => x.ok).length + '/' + Object.keys(M.sources).length + ' sources OK' : ''}${U.loading || U.phoneBusy ? ' · updating…' : ''}${phoneHttp() ? ` · <a href="#" data-act="mkPhoneRefresh">refresh now</a>` : ''}`)
       : alertBox('i', `${getStore().mode === 'firebase' ? (U.loading ? 'Loading market data…' : (U.cloud && U.cloud.notDeployed) ? 'Live market data is not switched on yet: the Firestore rules need read access to the market collections, and the Market data workflow needs its FIREBASE_SERVICE_ACCOUNT secret.' : 'Waiting for the first Market data run (GitHub → Actions → Market data). Figures and news refresh every 3 hours.') : 'Live market data needs the ZAYO data service on Firebase.'} Until then this section shows only figures <b>you</b> add, each with its official source. ZAYO never invents rates, prices or news.`);
     const body = { overview: vOverview, news: vNews, opps: vOpps, portfolio: vPortfolio, analyst: vAnalyst }[U.tab](Xc, M);
     return `<div class="chips" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="${U.tab === k ? 'on' : ''}" data-act="mkTab" data-t="${k}">${l}</button>`).join('')}</div>
@@ -3477,6 +3628,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   const A = {
     mkTab: (el) => { U.tab = el.dataset.t; render(); },
     mkCat: (el) => { U.cat = el.dataset.c; render(); }, mkType: (el) => { U.oppType = el.dataset.t; render(); }, mkForYou: (el) => { U.forYou = el.dataset.v === '1'; render(); },
+    mkPhoneRefresh: () => { phoneRefresh(true); render(); },
     mkInd: (el) => indSheet(el.dataset.k), mkAddInd: (el) => indSheet(el.dataset.k || ''),
     mkAddOpp: () => oppSheet(), mkAddNews: () => newsSheet(), mkAddEvent: () => eventSheet(), mkProfile: () => profileSheet(), mkHolding: (el) => holdingSheet(el.dataset.id),
     mkOpenUrl: (el) => { const u = safeUrl(el.dataset.u); if (u) window.open(u, '_blank', 'noopener'); },
