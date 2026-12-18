@@ -34,13 +34,38 @@ const domainOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, '')
 /** A short, sentence-bounded preview (publishers include it in their feeds for this purpose). */
 const preview = (s) => { s = strip(s); if (s.length <= 220) return s; const cut = s.slice(0, 220); const end = cut.lastIndexOf('. '); return (end > 80 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, '') + '…'); };
 
+/** Fetch with browser-style redirect handling: follows redirects manually and keeps cookies
+ *  (some government sites sit behind firewalls that set a cookie and redirect back to the same page). */
 async function fetchText(url, ms = 25000) {
-  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
-  try {
-    const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/xml,application/rss+xml,*/*' }, signal: ctl.signal, redirect: 'follow' });
+  const jar = {};
+  let cur = url;
+  for (let hop = 0; hop < 8; hop++) {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+    let r;
+    try {
+      const cookie = Object.entries(jar).map(([k, v]) => k + '=' + v).join('; ');
+      r = await fetch(cur, { headers: Object.assign({ 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/xml,application/rss+xml,*/*', 'Accept-Language': 'en-KE,en;q=0.9' }, cookie ? { Cookie: cookie } : {}), signal: ctl.signal, redirect: 'manual' });
+    } catch (e) {
+      const c = e.cause || {}; throw new Error('fetch failed' + (c.code ? ' (' + c.code + ')' : '') + (c.message ? ': ' + c.message : ''));
+    } finally { clearTimeout(t); }
+    const sc = (r.headers.getSetCookie ? r.headers.getSetCookie() : []);
+    sc.forEach(c => { const m = /^([^=;]+)=([^;]*)/.exec(c); if (m) jar[m[1].trim()] = m[2]; });
+    if (r.status >= 300 && r.status < 400) {
+      const loc = r.headers.get('location');
+      cur = loc ? new URL(loc, cur).toString() : cur; // no Location: retry same URL with the new cookie
+      if (!loc && !sc.length) throw new Error('HTTP ' + r.status + ' (redirect with no location)');
+      continue;
+    }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return await r.text();
-  } finally { clearTimeout(t); }
+  }
+  throw new Error('too many redirects');
+}
+/** Try several addresses for the same page (e.g. with and without www). */
+async function fetchAny(urls) {
+  let last;
+  for (const u of urls) { try { return { html: await fetchText(u), url: u }; } catch (e) { last = e; } }
+  throw last;
 }
 
 // ---------- Figures ----------
@@ -64,8 +89,8 @@ const INDICATORS = {
   fedrate: { name: 'US Fed funds rate (upper)', unit: '%' }
 };
 const PAGES = [
-  { id: 'cbk', url: 'https://www.centralbank.go.ke/', parse: (h) => P.parseCBK(h), expect: ['cbr', 'usdkes', 'inflation', 'tbill91'] },
-  { id: 'nse', url: 'https://www.nse.co.ke/', parse: (h) => P.parseNSE(h), expect: ['nasi', 'nse20'] },
+  { id: 'cbk', url: 'https://www.centralbank.go.ke/', alt: ['https://centralbank.go.ke/', 'https://www.centralbank.go.ke/'], parse: (h) => P.parseCBK(h), expect: ['cbr', 'usdkes', 'inflation', 'tbill91'] },
+  { id: 'nse', url: 'https://www.nse.co.ke/', alt: ['https://www.nse.co.ke/', 'https://nse.co.ke/'], parse: (h) => P.parseNSE(h), expect: ['nasi', 'nse20'] },
   { id: 'epra', url: 'https://www.epra.go.ke/', parse: (h) => P.parseEPRA(h, today()), expect: ['petrol', 'diesel'] },
   { id: 'fed', url: 'https://www.federalreserve.gov/monetarypolicy/openmarket.htm', parse: (h) => P.parseFed(h), expect: ['fedrate'] }
 ];
@@ -90,7 +115,8 @@ async function refreshFigures() {
   const sources = {}; const got = {};
   for (const page of PAGES) {
     try {
-      const found = page.parse(await fetchText(page.url));
+      const got1 = await fetchAny(page.alt || [page.url]); page.url = got1.url;
+      const found = page.parse(got1.html);
       const keys = Object.keys(found);
       for (const k of keys) { await saveIndicator(k, found[k], page); got[k] = Object.assign({ sourceUrl: page.url }, found[k]); }
       const missing = page.expect.filter(k => !found[k]);
@@ -125,7 +151,7 @@ async function refreshNews() {
 
   // Official CBK announcements (from its home page)
   try {
-    const items = P.parseCBKNews(await fetchText('https://www.centralbank.go.ke/'));
+    const items = P.parseCBKNews((await fetchAny(['https://centralbank.go.ke/', 'https://www.centralbank.go.ke/'])).html);
     let n = 0;
     for (const it of items) if (new Date(it.publishedAt).getTime() >= Date.now() - 30 * 864e5 && add({ title: it.title, url: it.url, source: 'Central Bank of Kenya', publisherUrl: 'https://www.centralbank.go.ke/', viaAggregator: false, publishedAt: it.publishedAt, excerpt: '', categories: /MPC|CBR|monetary/i.test(it.title + it.section) ? ['Monetary policy'] : ['Banking'], verifiedSource: true, official: true })) n++;
     sources['news:cbk'] = { ok: true, items: n, at: nowISO() };

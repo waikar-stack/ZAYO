@@ -7,7 +7,6 @@ module.exports = {
   // Publisher RSS feeds (direct links to the original article). Most WordPress-based sites serve /feed/.
   news: [
     { id: 'capitalfm', name: 'Capital FM Business', url: 'https://www.capitalfm.co.ke/business/feed/', categories: ['Kenyan economy'] },
-    { id: 'kenyanwallstreet', name: 'Kenyan Wall Street', url: 'https://kenyanwallstreet.com/feed/', categories: ['NSE', 'Investment markets'] },
     // Google News search feeds: broad discovery; links go through news.google.com, so items are flagged `viaAggregator`.
     { id: 'gn-economy', name: 'Google News', url: 'https://news.google.com/rss/search?q=Kenya+economy+when:3d&hl=en-KE&gl=KE&ceid=KE:en', categories: ['Kenyan economy'], aggregator: true },
     { id: 'gn-cbk', name: 'Google News', url: 'https://news.google.com/rss/search?q=%22Central+Bank+of+Kenya%22+when:3d&hl=en-KE&gl=KE&ceid=KE:en', categories: ['Monetary policy', 'Banking'], aggregator: true },
