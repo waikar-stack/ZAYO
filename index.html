@@ -1780,27 +1780,62 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 
 </script>
 <script>
-/* ZAYO storage: Firebase (Google sign-in + Firestore) when configured, otherwise this device's local storage. */
+/* ZAYO storage.
+ * Every change is written to this device first (IndexedDB), immediately, so closing the app never loses data.
+ * With Firebase configured, changes are then uploaded in the background; unfinished uploads are remembered
+ * on the device and resume the next time the app opens. */
 (function (root) {
   'use strict';
-  const KEY = 'finora.v1'; // kept from before the ZAYO rebrand so saved data still loads
+  const OLD_KEY = 'finora.v1'; // pre-ZAYO localStorage key (migrated once)
   const clean = (o) => JSON.parse(JSON.stringify(o, (k, v) => (k && k[0] === '_') ? undefined : v));
-  // Firestore can't store arrays inside arrays (e.g. envelope rules), so settings/goals/budgets etc. are saved as one JSON text field.
-  const metaOf = (state) => { const m = Object.assign({}, state); delete m.transactions; delete m._sampleSms; return { v: 2, json: JSON.stringify(clean(m)), updatedAt: new Date().toISOString() }; };
-  const metaIn = (d) => (d && typeof d.json === 'string') ? JSON.parse(d.json) : d;
+  const metaOf = (state) => { const m = Object.assign({}, state); delete m.transactions; delete m._sampleSms; return clean(m); };
 
+  // ---------- IndexedDB key-value (large quota; localStorage is ~5 MB, too small for years of M-PESA) ----------
+  const IDB = {
+    db: null,
+    open() {
+      if (this.db) return Promise.resolve(this.db);
+      return new Promise((res, rej) => {
+        let r; try { r = indexedDB.open('zayo', 1); } catch (e) { return rej(e); }
+        r.onupgradeneeded = () => r.result.createObjectStore('kv');
+        r.onsuccess = () => { this.db = r.result; res(this.db); };
+        r.onerror = () => rej(r.error);
+      });
+    },
+    async get(k) { const db = await this.open(); return new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); },
+    async set(k, v) { const db = await this.open(); return new Promise((res, rej) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); },
+    async del(k) { const db = await this.open(); return new Promise((res) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').delete(k); t.oncomplete = () => res(); t.onerror = () => res(); }); }
+  };
+  async function localGet(key) {
+    try { return await IDB.get(key); } catch (e) { return (root.__zayoMem || {})[key]; }
+  }
+  async function localSet(key, val) {
+    try { await IDB.set(key, val); } catch (e) { (root.__zayoMem = root.__zayoMem || {})[key] = val; }
+  }
+  async function localDel(key) { try { await IDB.del(key); } catch (e) { } if (root.__zayoMem) delete root.__zayoMem[key]; }
+
+  // ---------- Local only ----------
   const LocalStore = {
     mode: 'local', user: null,
     async init(onUser) { onUser({ uid: 'local', displayName: null, local: true }); },
-    async load() { try { const s = localStorage.getItem(KEY); return s ? JSON.parse(s) : null; } catch (e) { return LocalStore._mem || null; } },
-    async save(state) { const s = JSON.stringify(clean(state)); try { localStorage.setItem(KEY, s); } catch (e) { LocalStore._mem = JSON.parse(s); } },
-    async wipe() { try { localStorage.removeItem(KEY); } catch (e) { } LocalStore._mem = null; },
+    async load() {
+      let s = await localGet('state:local');
+      if (!s) { try { const old = localStorage.getItem(OLD_KEY); if (old) { s = JSON.parse(old); await localSet('state:local', s); } } catch (e) { } }
+      return s || null;
+    },
+    async save(state) { await localSet('state:local', Object.assign(clean(state), { _savedAt: Date.now() })); },
+    async wipe() { await localDel('state:local'); try { localStorage.removeItem(OLD_KEY); } catch (e) { } },
     async signOut() { }
   };
 
+  // ---------- Firebase (Google sign-in + Firestore), with on-device copy and resumable upload ----------
   const V = '10.12.2';
+  const PART = 700 * 1024; // settings JSON is split into parts well under Firestore's 1 MiB document limit
+  const BATCH = 400;
   const FireStore = {
-    mode: 'firebase', user: null, fb: null, db: null, auth: null, ready: false,
+    mode: 'firebase', user: null, fb: null, db: null, auth: null,
+    pending: { ids: new Set(), removed: new Set(), meta: false },
+    syncing: false, onProgress: null,
     async init(onUser, onError) {
       const cfg = root.ZAYO_FIREBASE_CONFIG;
       try {
@@ -1815,11 +1850,9 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
         this.auth = authM.getAuth(app);
         if (fnM) {
           const fns = fnM.getFunctions(app, root.ZAYO_FUNCTIONS_REGION || 'europe-west1');
-          // Live research analyst (Cloud Function). Only used when the data service reports it is enabled.
           this.analyst = async (question, context) => (await fnM.httpsCallable(fns, 'askAnalyst', { timeout: 120000 })({ question, context })).data;
         }
-        try { this.db = fsM.initializeFirestore(app, { localCache: fsM.persistentLocalCache({ tabManager: fsM.persistentMultipleTabManager() }) }); }
-        catch (e) { this.db = fsM.getFirestore(app); }
+        this.db = fsM.getFirestore(app); // our own on-device copy (IndexedDB) replaces Firestore's offline cache
         authM.getRedirectResult(this.auth).catch(() => { });
         authM.onAuthStateChanged(this.auth, (u) => { this.user = u; onUser(u ? { uid: u.uid, displayName: u.displayName, email: u.email, photo: u.photoURL } : null); });
       } catch (e) { onError && onError(e); }
@@ -1846,29 +1879,112 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       await this.fb.signOut(this.auth);
     },
     ref(...p) { return this.fb.doc(this.db, 'users', this.user.uid, ...p); },
-    async load() {
+    k(name) { return name + ':' + this.user.uid; },
+    async savePending() { await localSet(this.k('pending'), { ids: [...this.pending.ids], removed: [...this.pending.removed], meta: this.pending.meta }); },
+
+    async loadCloud() {
       const { getDoc, getDocs, collection } = this.fb;
-      const meta = await getDoc(this.ref('meta', 'state'));
-      if (!meta.exists()) return null;
+      const head = await getDoc(this.ref('meta', 'state'));
+      if (!head.exists()) return null;
+      const h = head.data(); let meta;
+      if (typeof h.json === 'string') {
+        let json = h.json;
+        for (let i = 1; i < (h.parts || 1); i++) { const p = await getDoc(this.ref('meta', 'state_' + i)); json += p.exists() ? p.data().json : ''; }
+        meta = JSON.parse(json);
+      } else meta = h; // very first format
       const snap = await getDocs(collection(this.db, 'users', this.user.uid, 'transactions'));
-      const state = metaIn(meta.data());
-      state.transactions = snap.docs.map(d => d.data());
-      return state;
+      meta.transactions = snap.docs.map(d => d.data());
+      meta._cloudAt = h.updatedAt || '';
+      return meta;
     },
-    /** Save meta + only the changed transactions. dirty: Set of tx ids or 'all'; removed: ids to delete. */
-    async save(state, dirty, removed) {
-      const { writeBatch, setDoc } = this.fb;
-      await setDoc(this.ref('meta', 'state'), metaOf(state));
-      const ops = [];
-      const ids = dirty === 'all' ? state.transactions.map(t => t.id) : [...(dirty || [])];
-      const byId = Object.fromEntries(state.transactions.map(t => [t.id, t]));
-      ids.forEach(id => { if (byId[id]) ops.push(['set', id, clean(byId[id])]); });
-      (removed || []).forEach(id => ops.push(['del', id]));
-      for (let i = 0; i < ops.length; i += 450) {
-        const b = writeBatch(this.db);
-        ops.slice(i, i + 450).forEach(([op, id, data]) => op === 'set' ? b.set(this.ref('transactions', id), data) : b.delete(this.ref('transactions', id)));
-        await b.commit();
+    async load() {
+      const local = await localGet(this.k('state'));
+      const p = await localGet(this.k('pending'));
+      if (p) this.pending = { ids: new Set(p.ids || []), removed: new Set(p.removed || []), meta: !!p.meta };
+      let cloud = null;
+      try { cloud = await this.loadCloud(); } catch (e) { if (!local) throw e; }
+      if (!local) {
+        if (cloud) await localSet(this.k('state'), Object.assign(clean(cloud), { _savedAt: Date.now() }));
+        return cloud;
       }
+      if (!cloud) { this.pending.meta = true; local.transactions.forEach(t => this.pending.ids.add(t.id)); await this.savePending(); return local; }
+      // Both exist: newest settings win; transactions are merged (this device's unsent changes win).
+      const localNewer = (local._savedAt || 0) >= Date.parse(cloud._cloudAt || 0);
+      const base = localNewer ? local : cloud;
+      const byId = new Map(cloud.transactions.map(t => [t.id, t]));
+      const inCloud = new Set(byId.keys());
+      local.transactions.forEach(t => { if (!inCloud.has(t.id)) { byId.set(t.id, t); this.pending.ids.add(t.id); } else if (this.pending.ids.has(t.id)) byId.set(t.id, t); });
+      this.pending.removed.forEach(id => byId.delete(id));
+      const merged = Object.assign({}, base, { transactions: [...byId.values()] });
+      if (localNewer) this.pending.meta = true;
+      await this.savePending();
+      await localSet(this.k('state'), Object.assign(clean(merged), { _savedAt: Date.now() }));
+      return merged;
+    },
+    pendingCount() { return this.pending.ids.size + this.pending.removed.size + (this.pending.meta ? 1 : 0); },
+
+    /** Saves on the device immediately, then uploads in the background. dirty: Set of tx ids or 'all'. */
+    async save(state, dirty, removed) {
+      const ids = dirty === 'all' ? state.transactions.map(t => t.id) : [...(dirty || [])];
+      ids.forEach(id => this.pending.ids.add(id));
+      (removed || []).forEach(id => { this.pending.ids.delete(id); this.pending.removed.add(id); });
+      this.pending.meta = true;
+      this._state = state;
+      await localSet(this.k('state'), Object.assign(clean(state), { _savedAt: Date.now() }));
+      await this.savePending();
+      this.sync();
+    },
+    /** Upload whatever is pending. Safe to call any time; only one upload runs at once. */
+    async sync() {
+      if (this.syncing || !this.user || !this._state) return;
+      this.syncing = true;
+      const { writeBatch, setDoc, deleteDoc, getDoc } = this.fb;
+      const report = (done, total, err) => { try { this.onProgress && this.onProgress({ done, total, err, pending: this.pendingCount() }); } catch (e) { } };
+      try {
+        while (this.pendingCount()) {
+          const state = this._state;
+          if (this.pending.meta) {
+            this.pending.meta = false;
+            const json = JSON.stringify(metaOf(state)); const parts = Math.max(1, Math.ceil(json.length / PART));
+            for (let i = 1; i < parts; i++) await setDoc(this.ref('meta', 'state_' + i), { json: json.slice(i * PART, (i + 1) * PART) });
+            const prev = await getDoc(this.ref('meta', 'state'));
+            await setDoc(this.ref('meta', 'state'), { v: 3, parts, json: json.slice(0, PART), updatedAt: new Date().toISOString() });
+            const oldParts = prev.exists() ? (prev.data().parts || 1) : 1;
+            for (let i = parts; i < oldParts; i++) await deleteDoc(this.ref('meta', 'state_' + i));
+            await this.savePending();
+          }
+          const byId = new Map(state.transactions.map(t => [t.id, t]));
+          const total = this.pending.ids.size + this.pending.removed.size; let done = 0;
+          while (this.pending.ids.size || this.pending.removed.size) {
+            const b = writeBatch(this.db); const chunk = [];
+            for (const id of this.pending.removed) { if (chunk.length >= BATCH) break; b.delete(this.ref('transactions', id)); chunk.push(['r', id]); }
+            for (const id of this.pending.ids) { if (chunk.length >= BATCH) break; const t = byId.get(id); if (t) b.set(this.ref('transactions', id), clean(t)); chunk.push(['s', id]); }
+            report(done, total);
+            await b.commit();
+            chunk.forEach(([k, id]) => (k === 'r' ? this.pending.removed : this.pending.ids).delete(id));
+            done += chunk.length;
+            await this.savePending();
+            if (this._state !== state) break; // newer changes arrived: restart with the latest state
+          }
+          report(done, total);
+        }
+        report(0, 0);
+      } catch (e) {
+        console.error('ZAYO sync', e); report(0, 0, e.message || String(e));
+        setTimeout(() => this.sync(), 30000); // try again later; everything is safe on the device
+      } finally { this.syncing = false; }
+    },
+    async wipe() {
+      const { writeBatch, deleteDoc, getDocs, collection, getDoc } = this.fb;
+      const snap = await getDocs(collection(this.db, 'users', this.user.uid, 'transactions'));
+      const docs = snap.docs;
+      for (let i = 0; i < docs.length; i += BATCH) { const b = writeBatch(this.db); docs.slice(i, i + BATCH).forEach(d => b.delete(d.ref)); await b.commit(); }
+      const head = await getDoc(this.ref('meta', 'state'));
+      const parts = head.exists() ? (head.data().parts || 1) : 1;
+      for (let i = 1; i < parts; i++) await deleteDoc(this.ref('meta', 'state_' + i));
+      await deleteDoc(this.ref('meta', 'state'));
+      this.pending = { ids: new Set(), removed: new Set(), meta: false }; this._state = null;
+      await localDel(this.k('state')); await localDel(this.k('pending'));
     },
     /** Shared market data written only by the ZAYO data service (Cloud Functions). */
     async loadMarket() {
@@ -1888,17 +2004,10 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
         events: e.docs.map(d => Object.assign({ id: d.id }, d.data())),
         meta: meta.exists() ? meta.data() : null, commentary: com.exists() ? com.data() : null
       };
-    },
-    async wipe(state) {
-      const { writeBatch, deleteDoc, getDocs, collection } = this.fb;
-      const snap = await getDocs(collection(this.db, 'users', this.user.uid, 'transactions'));
-      const docs = snap.docs;
-      for (let i = 0; i < docs.length; i += 450) { const b = writeBatch(this.db); docs.slice(i, i + 450).forEach(d => b.delete(d.ref)); await b.commit(); }
-      await deleteDoc(this.ref('meta', 'state'));
     }
   };
 
-  root.FinStore = { pick() { const c = root.ZAYO_FIREBASE_CONFIG || root.FINORA_FIREBASE_CONFIG; if (c) root.ZAYO_FIREBASE_CONFIG = c; return (c && c.apiKey) ? FireStore : LocalStore; }, LocalStore, FireStore };
+  root.FinStore = { pick() { const c = root.ZAYO_FIREBASE_CONFIG || root.FINORA_FIREBASE_CONFIG; if (c) root.ZAYO_FIREBASE_CONFIG = c; return (c && c.apiKey) ? FireStore : LocalStore; }, LocalStore, FireStore, IDB };
 })(window);
 
 </script>
@@ -1980,15 +2089,32 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       audit: [{ ts: new Date().toISOString(), action: 'Started fresh', detail: 'Empty ledger created' }]
     });
   }
-  function persist(ids) { if (ids === 'all') dirty.add('all'); else (ids || []).forEach(i => dirty.add(i)); setSync('saving'); clearTimeout(saveTimer); saveTimer = setTimeout(flush, 500); }
+  function persist(ids) { if (ids === 'all') dirty.add('all'); else (ids || []).forEach(i => dirty.add(i)); setSync('saving'); clearTimeout(saveTimer); saveTimer = setTimeout(flush, 250); }
   async function flush() {
     if (!S || !store) return;
+    if (store.mode === 'firebase' && !store.onProgress) store.onProgress = (p) => { syncInfo = p; setSync('saved'); showSyncBanner(); };
     const d = new Set(dirty), r = [...removed]; dirty.clear(); removed.clear();
-    try { await store.save(S, d.has('all') ? 'all' : d, r); setSync('saved'); }
+    try { await store.save(S, d.has('all') ? 'all' : d, r); if (store.mode !== 'firebase') setSync('saved'); }
     catch (e) { console.error(e); d.forEach(x => dirty.add(x)); setSync('error'); toast('Could not save: ' + (e.message || e)); }
   }
   function setSync(s) { syncState = s; const el = document.getElementById('sync'); if (el) el.innerHTML = syncLabel(); }
-  function syncLabel() { const m = store && store.mode === 'firebase'; return syncState === 'saving' ? 'Saving…' : syncState === 'error' ? '<span class="neg">Not saved</span>' : (m ? 'Synced to cloud' : 'Saved on this device'); }
+  let syncInfo = null;
+  function syncLabel() {
+    const m = store && store.mode === 'firebase';
+    if (syncState === 'error') return '<span class="neg">Not saved</span>';
+    if (!m) return syncState === 'saving' ? 'Saving…' : 'Saved on this device';
+    if (syncInfo && syncInfo.err) return '<span class="warn">Saved on this device · cloud upload will retry</span>';
+    if (syncInfo && syncInfo.total) return `Saved on this device · uploading ${Math.min(syncInfo.done, syncInfo.total).toLocaleString()} of ${syncInfo.total.toLocaleString()}…`;
+    if (store.pendingCount && store.pendingCount()) return 'Saved on this device · uploading…';
+    return 'Saved · synced to cloud';
+  }
+  function showSyncBanner() {
+    let el = document.getElementById('syncBanner');
+    const busy = store && store.mode === 'firebase' && syncInfo && (syncInfo.total > 50 || syncInfo.err);
+    if (!busy) { if (el) el.remove(); return; }
+    if (!el) { el = document.createElement('div'); el.id = 'syncBanner'; el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:calc(8px + env(safe-area-inset-top));z-index:70;background:var(--navy);color:#F6F0E7;padding:8px 14px;border-radius:999px;font-size:12.5px;box-shadow:0 6px 18px rgba(0,0,0,.2);max-width:92vw;text-align:center'; document.body.appendChild(el); }
+    el.innerHTML = syncInfo.err ? 'Saved on this phone. Cloud upload paused — will retry automatically.' : `Saved on this phone · uploading to cloud ${Math.min(syncInfo.done, syncInfo.total).toLocaleString()} / ${syncInfo.total.toLocaleString()}`;
+  }
   function audit(action, detail) { S.audit.unshift({ ts: new Date().toISOString(), action, detail: detail || '' }); S.audit = S.audit.slice(0, 300); }
   function toast(msg) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
   const acc = (id) => S.accounts.find(a => a.id === id);
@@ -2412,8 +2538,10 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   }
   function autoAllocate(txs) {
     if (!S.settings.autoAllocate) return 0; let n = 0;
+    const recentFrom = C.dateOnly(C.addMonths(C.lastPayday(S.settings, new Date()), -1));
     txs.forEach(t => {
       if (!C.isIncome(t) || t.amount < (S.settings.allocMin || 0)) return;
+      if (t.date < recentFrom) return; // bulk imports: only distribute income from the current and previous pay cycle
       if (S.allocations.some(a => a.txId === t.id && !a.undone)) return;
       const tpl = S.templates.find(x => (x.trigger || []).includes(t.subcategory)); if (!tpl) return;
       S.allocations.push({ id: C.uid(), txId: t.id, date: t.date, amount: t.amount, templateId: tpl.id, templateName: tpl.name, lines: C.allocate(t.amount, tpl), auto: true }); n++;
@@ -3045,6 +3173,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
         const data = await store.load();
         if (!data) { S = null; return vWelcome(); }
         S = normalize(data);
+        if (store.mode === 'firebase') { store.onProgress = (p) => { syncInfo = p; setSync('saved'); showSyncBanner(); }; store._state = S; if (store.pendingCount()) store.sync(); }
         render(); remind();
         if (window.FinNative) window.FinNative.afterBoot();
       } catch (e) { console.error(e); vLogin('Could not load your data: ' + e.message); }
