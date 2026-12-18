@@ -338,7 +338,8 @@ jobs:
                       bg.convert('RGB').save(p)
               bgx = f'{res}/values/ic_launcher_background.xml'
               if os.path.exists(bgx):
-                  open(bgx, 'w').write(re.sub(r'#[0-9A-Fa-f]{6}', '#1F3D2F', open(bgx).read()))
+                  xml = open(bgx).read()
+                  open(bgx, 'w').write(re.sub(r'#[0-9A-Fa-f]{6}', '#1F3D2F', xml))
               print('ZAYO icon and splash screen added')
 
           PY
