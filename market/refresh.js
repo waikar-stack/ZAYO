@@ -43,32 +43,42 @@ async function fetchText(url, ms = 25000) {
   let cur = url;
   for (let hop = 0; hop < 8; hop++) {
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
-    let r;
     try {
-      const cookie = Object.entries(jar).map(([k, v]) => k + '=' + v).join('; ');
-      r = await fetch(cur, { headers: Object.assign({ 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/xml,application/rss+xml,*/*', 'Accept-Language': 'en-KE,en;q=0.9' }, cookie ? { Cookie: cookie } : {}), signal: ctl.signal, redirect: 'manual' });
+      let r;
+      try {
+        const cookie = Object.entries(jar).map(([k, v]) => k + '=' + v).join('; ');
+        r = await fetch(cur, { headers: Object.assign({ 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/xml,application/rss+xml,*/*', 'Accept-Language': 'en-KE,en;q=0.9' }, cookie ? { Cookie: cookie } : {}), signal: ctl.signal, redirect: 'manual' });
+      } catch (e) {
+        const c = e.cause || {};
+        // Some servers send a slightly malformed HTTP header that Node's strict parser rejects; browsers accept it.
+        if (/^HPE_/.test(c.code || '')) return await lenientGet(cur, ms);
+        if (e.name === 'AbortError') throw new Error('timeout');
+        throw new Error('fetch failed' + (c.code ? ' (' + c.code + ')' : '') + (c.message ? ': ' + c.message : ''));
+      }
+      const sc = (r.headers.getSetCookie ? r.headers.getSetCookie() : []);
+      sc.forEach(c => { const m = /^([^=;]+)=([^;]*)/.exec(c); if (m) jar[m[1].trim()] = m[2]; });
+      if (r.status >= 300 && r.status < 400) {
+        const loc = r.headers.get('location');
+        if (r.body) { try { await r.body.cancel(); } catch (e) {} }
+        if (!loc && !sc.length) throw new Error('HTTP ' + r.status + ' (redirect with no location)');
+        cur = loc ? new URL(loc, cur).toString() : cur; // no Location: retry same URL with the new cookie
+        continue;
+      }
+      if (!r.ok) { if (r.body) { try { await r.body.cancel(); } catch (e) {} } throw new Error('HTTP ' + r.status); }
+      return await r.text(); // still inside the timeout
     } catch (e) {
-      const c = e.cause || {};
-      // Some servers send a slightly malformed HTTP header that Node's strict parser rejects; browsers accept it.
-      if (/^HPE_/.test(c.code || '')) return await lenientGet(cur, ms);
-      throw new Error('fetch failed' + (c.code ? ' (' + c.code + ')' : '') + (c.message ? ': ' + c.message : ''));
+      if (e.name === 'AbortError') throw new Error('timeout');
+      throw e;
     } finally { clearTimeout(t); }
-    const sc = (r.headers.getSetCookie ? r.headers.getSetCookie() : []);
-    sc.forEach(c => { const m = /^([^=;]+)=([^;]*)/.exec(c); if (m) jar[m[1].trim()] = m[2]; });
-    if (r.status >= 300 && r.status < 400) {
-      const loc = r.headers.get('location');
-      cur = loc ? new URL(loc, cur).toString() : cur; // no Location: retry same URL with the new cookie
-      if (!loc && !sc.length) throw new Error('HTTP ' + r.status + ' (redirect with no location)');
-      continue;
-    }
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return await r.text();
   }
   throw new Error('too many redirects');
 }
 /** Plain HTTPS GET with lenient header parsing (TLS certificate checks stay on). */
 function lenientGet(url, ms, hops = 0) {
   return new Promise((resolve, reject) => {
+    const hard = setTimeout(() => { try { req.destroy(new Error('timeout')); } catch (e) {} }, ms);
+    const done = (fn) => (v) => { clearTimeout(hard); fn(v); };
+    resolve = done(resolve); reject = done(reject);
     const req = https.get(url, { insecureHTTPParser: true, timeout: ms, headers: { 'User-Agent': UA, Accept: 'text/html,*/*' } }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 5) { res.resume(); return resolve(lenientGet(new URL(res.headers.location, url).toString(), ms, hops + 1)); }
       if (res.statusCode < 200 || res.statusCode >= 300) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
