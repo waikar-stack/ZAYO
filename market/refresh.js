@@ -87,6 +87,8 @@ function lenientGet(url, ms, hops = 0) {
     req.on('timeout', () => req.destroy(new Error('timeout'))); req.on('error', reject);
   });
 }
+/** Give up on a source after `ms`, whatever it is doing. */
+const within = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('gave up after ' + Math.round(ms / 1000) + 's')), ms).unref())]);
 /** Try several addresses for the same page (e.g. with and without www). */
 async function fetchAny(urls) {
   let last;
@@ -141,13 +143,14 @@ async function refreshFigures() {
   const sources = {}; const got = {};
   for (const page of PAGES) {
     try {
-      const got1 = await fetchAny(page.alt || [page.url]); page.url = got1.url;
+      const t1 = Date.now(); const got1 = await within(fetchAny(page.alt || [page.url]), 45000); page.url = got1.url; console.log('  fetched', page.id, Math.round((Date.now() - t1) / 1000) + 's');
       const found = page.parse(got1.html);
       const keys = Object.keys(found);
-      for (const k of keys) { await saveIndicator(k, found[k], page); got[k] = Object.assign({ sourceUrl: page.url }, found[k]); }
+      for (const k of keys) { await within(saveIndicator(k, found[k], page), 30000); got[k] = Object.assign({ sourceUrl: page.url }, found[k]); }
+      console.log('  saved', page.id, keys.length, 'figures');
       const missing = page.expect.filter(k => !found[k]);
       sources['page:' + page.id] = missing.length ? { ok: false, items: keys.length, error: 'layout changed? missing ' + missing.join(', '), at: nowISO() } : { ok: true, items: keys.length, at: nowISO() };
-    } catch (e) { sources['page:' + page.id] = { ok: false, error: String(e.message || e).slice(0, 200), at: nowISO() }; }
+    } catch (e) { console.log('  failed', page.id, String(e.message || e).slice(0, 120)); sources['page:' + page.id] = { ok: false, error: String(e.message || e).slice(0, 200), at: nowISO() }; }
   }
   Object.assign(RUN_SOURCES, sources);
   await db.doc('marketMeta/status').set({ lastIndicatorRefresh: nowISO(), lastRefresh: nowISO() }, { merge: true });
@@ -178,7 +181,7 @@ async function refreshNews() {
 
   // Official CBK announcements (from its home page)
   try {
-    const items = P.parseCBKNews((await fetchAny(['https://centralbank.go.ke/', 'https://www.centralbank.go.ke/'])).html);
+    const items = P.parseCBKNews((await within(fetchAny(['https://centralbank.go.ke/', 'https://www.centralbank.go.ke/']), 45000)).html);
     let n = 0;
     for (const it of items) if (new Date(it.publishedAt).getTime() >= Date.now() - 30 * 864e5 && add({ title: it.title, url: it.url, source: 'Central Bank of Kenya', publisherUrl: 'https://www.centralbank.go.ke/', viaAggregator: false, publishedAt: it.publishedAt, excerpt: '', categories: /MPC|CBR|monetary/i.test(it.title + it.section) ? ['Monetary policy'] : ['Banking'], verifiedSource: true, official: true })) n++;
     sources['news:cbk'] = { ok: true, items: n, at: nowISO() };
@@ -186,7 +189,7 @@ async function refreshNews() {
 
   for (const f of SOURCES.news) {
     try {
-      const x = parser.parse(await fetchText(f.url));
+      const x = parser.parse(await within(fetchText(f.url), 45000));
       const items = [].concat((x.rss && x.rss.channel && x.rss.channel.item) || (x.feed && x.feed.entry) || []);
       let n = 0;
       for (const it of items) {
@@ -218,6 +221,7 @@ async function refreshNews() {
 
 async function main() {
   const t0 = Date.now();
+  setTimeout(() => { console.error('::error::Run took over 8 minutes; stopping'); process.exit(1); }, 8 * 60e3).unref();
   const got = await refreshFigures(); console.log('figures:', Object.keys(got).length);
   console.log('opportunities:', await refreshOpportunities(got));
   console.log('news added:', await refreshNews());
