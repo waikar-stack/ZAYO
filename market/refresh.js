@@ -14,6 +14,7 @@
  */
 const admin = require('firebase-admin');
 const crypto = require('crypto');
+const https = require('https');
 const { XMLParser } = require('fast-xml-parser');
 const SOURCES = require('./sources');
 const P = require('./parsers');
@@ -25,6 +26,7 @@ if (!SA) { console.error('::error::Secret FIREBASE_SERVICE_ACCOUNT is missing');
 admin.initializeApp({ credential: admin.credential.cert(JSON.parse(SA)) });
 const db = admin.firestore();
 
+const RUN_SOURCES = {};
 const sha = (s) => crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 20);
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
 const nowISO = () => new Date().toISOString();
@@ -46,7 +48,10 @@ async function fetchText(url, ms = 25000) {
       const cookie = Object.entries(jar).map(([k, v]) => k + '=' + v).join('; ');
       r = await fetch(cur, { headers: Object.assign({ 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/xml,application/rss+xml,*/*', 'Accept-Language': 'en-KE,en;q=0.9' }, cookie ? { Cookie: cookie } : {}), signal: ctl.signal, redirect: 'manual' });
     } catch (e) {
-      const c = e.cause || {}; throw new Error('fetch failed' + (c.code ? ' (' + c.code + ')' : '') + (c.message ? ': ' + c.message : ''));
+      const c = e.cause || {};
+      // Some servers send a slightly malformed HTTP header that Node's strict parser rejects; browsers accept it.
+      if (/^HPE_/.test(c.code || '')) return await lenientGet(cur, ms);
+      throw new Error('fetch failed' + (c.code ? ' (' + c.code + ')' : '') + (c.message ? ': ' + c.message : ''));
     } finally { clearTimeout(t); }
     const sc = (r.headers.getSetCookie ? r.headers.getSetCookie() : []);
     sc.forEach(c => { const m = /^([^=;]+)=([^;]*)/.exec(c); if (m) jar[m[1].trim()] = m[2]; });
@@ -60,6 +65,17 @@ async function fetchText(url, ms = 25000) {
     return await r.text();
   }
   throw new Error('too many redirects');
+}
+/** Plain HTTPS GET with lenient header parsing (TLS certificate checks stay on). */
+function lenientGet(url, ms, hops = 0) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { insecureHTTPParser: true, timeout: ms, headers: { 'User-Agent': UA, Accept: 'text/html,*/*' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 5) { res.resume(); return resolve(lenientGet(new URL(res.headers.location, url).toString(), ms, hops + 1)); }
+      if (res.statusCode < 200 || res.statusCode >= 300) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
+      let body = ''; res.setEncoding('utf8'); res.on('data', (d) => body += d); res.on('end', () => resolve(body));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout'))); req.on('error', reject);
+  });
 }
 /** Try several addresses for the same page (e.g. with and without www). */
 async function fetchAny(urls) {
@@ -123,7 +139,8 @@ async function refreshFigures() {
       sources['page:' + page.id] = missing.length ? { ok: false, items: keys.length, error: 'layout changed? missing ' + missing.join(', '), at: nowISO() } : { ok: true, items: keys.length, at: nowISO() };
     } catch (e) { sources['page:' + page.id] = { ok: false, error: String(e.message || e).slice(0, 200), at: nowISO() }; }
   }
-  await db.doc('marketMeta/status').set({ lastIndicatorRefresh: nowISO(), lastRefresh: nowISO(), sources }, { merge: true });
+  Object.assign(RUN_SOURCES, sources);
+  await db.doc('marketMeta/status').set({ lastIndicatorRefresh: nowISO(), lastRefresh: nowISO() }, { merge: true });
   return got;
 }
 
@@ -184,7 +201,8 @@ async function refreshNews() {
   // Keep 45 days of news
   const old = await db.collection('marketNews').where('publishedAt', '<', new Date(Date.now() - 45 * 864e5).toISOString()).limit(400).get();
   if (!old.empty) { const b = db.batch(); old.docs.forEach(d => b.delete(d.ref)); await b.commit(); }
-  await db.doc('marketMeta/status').set({ lastNewsRefresh: nowISO(), lastRefresh: nowISO(), sources }, { merge: true });
+  Object.assign(RUN_SOURCES, sources);
+  await db.doc('marketMeta/status').set({ lastNewsRefresh: nowISO(), lastRefresh: nowISO() }, { merge: true });
   return toSave.length;
 }
 
@@ -195,8 +213,9 @@ async function main() {
   console.log('news added:', await refreshNews());
   // The old AI commentary is not used any more
   await db.doc('marketMeta/commentary').delete().catch(() => {});
-  const st = (await db.doc('marketMeta/status').get()).data() || {};
-  const src = st.sources || {};
+  // Replace (not merge) the per-source status so it only lists sources from this run
+  await db.doc('marketMeta/status').update({ sources: RUN_SOURCES });
+  const src = RUN_SOURCES;
   Object.entries(src).forEach(([k, v]) => console.log((v.ok ? '  ok  ' : '  FAIL') + ' ' + k + (v.items != null ? ' items=' + v.items : '') + (v.ok ? '' : ' — ' + v.error)));
   console.log('finished in', Math.round((Date.now() - t0) / 1000), 's');
 }

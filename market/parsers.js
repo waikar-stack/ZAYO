@@ -2,6 +2,7 @@
  * ZAYO free market-data parsers. Each reads an official page's HTML directly (no AI, no paid API).
  * If a figure isn't found exactly where expected, it is skipped — never guessed.
  */
+{
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 const pad = (n) => String(n).padStart(2, '0');
 const num = (s) => { const v = Number(String(s).replace(/,/g, '')); return isFinite(v) ? v : null; };
@@ -92,4 +93,8 @@ function parseCBKNews(html) {
   return items.filter((x, i, a) => a.findIndex(y => y.url === x.url) === i);
 }
 
-module.exports = { toISO, parseCBK, parseNSE, parseEPRA, parseFed, parseCBKNews };
+const ZayoParsers = { toISO, parseCBK, parseNSE, parseEPRA, parseFed, parseCBKNews };
+if (typeof module !== 'undefined' && module.exports) module.exports = ZayoParsers;
+else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
+
+}
