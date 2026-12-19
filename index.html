@@ -4339,7 +4339,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   function candidates(l) {
     const S = getS(); const tk = isTaken(l);
     const linked = new Set(); loans().forEach(x => (x.payments || []).forEach(p => p.txId && linked.add(p.txId)));
-    if (l.disburseTxId) linked.add(l.disburseTxId); loans().forEach(x => x.disburseTxId && linked.add(x.disburseTxId));
+    if (l.disburseTxId) linked.add(l.disburseTxId); loans().forEach(x => { if (x.disburseTxId) linked.add(x.disburseTxId); (x.extra || []).forEach(e => e.txId && linked.add(e.txId)); });
     const keys = (l.matchKeyword || '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
     const person = l.personId ? (S.people || []).find(p => p.id === l.personId) : null;
     const pkeys = new Set((person && person.keys) || []);
@@ -4365,6 +4365,11 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     const S = getS(); const t = S.transactions.find(x => x.id === txId); if (!t) return;
     const tk = isTaken(l);
     if (kind === 'disb') { l.disburseTxId = t.id; Object.assign(t, { category: 'Transfer', subcategory: tk ? 'Loan received' : 'Loan given out' }); }
+    else if (kind === 'more') { // extra money lent / borrowed on the same loan (a top-up): adds to the amount
+      l.extra = l.extra || []; l.extra.push({ id: uid(), txId: t.id, amount: t.amount, date: t.date });
+      l.principal = Math.round(((+l.principal || 0) + t.amount) * 100) / 100;
+      Object.assign(t, { category: 'Transfer', subcategory: tk ? 'Loan received' : 'Loan given out' });
+    }
     else { l.payments = l.payments || []; l.payments.push({ id: uid(), txId: t.id }); Object.assign(t, tk ? { category: 'Financial', subcategory: 'Loan repayment' } : { category: 'Transfer', subcategory: 'Loan repaid to me' }); }
     Object.assign(t, { verified: true, confidence: 1, method: t.method === 'manual' ? 'manual' : 'user', loanId: l.id });
     return t.id;
@@ -4908,13 +4913,14 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   function currentLink(t) {
     for (const l of loans()) {
       if (l.disburseTxId === t.id) return { kind: 'loan', obj: l, role: 'disb', label: (l.direction === 'taken' ? 'Loan received from ' : 'Loan given to ') + l.name };
+      if ((l.extra || []).some(e => e.txId === t.id)) return { kind: 'loan', obj: l, role: 'more', label: (l.direction === 'taken' ? 'Extra borrowed from ' : 'Extra lent to ') + l.name };
       if ((l.payments || []).some(p => p.txId === t.id)) return { kind: 'loan', obj: l, role: 'pay', label: (l.direction === 'taken' ? 'Repayment to ' : 'Repayment from ') + l.name };
     }
     for (const p of policies()) if ((p.payments || []).some(x => x.txId === t.id)) return { kind: 'policy', obj: p, label: 'Premium for ' + p.name };
     if (t.linkedSaving) { const a = getS().accounts.find(x => x.id === (t.linkedSaving.into || t.linkedSaving.from)); if (a) return { kind: 'saving', obj: a, label: (t.linkedSaving.into ? 'Saved into ' : 'Withdrawn from ') + a.name }; }
     return null;
   }
-  const linkedIds = () => { const s = new Set(); loans().forEach(l => { if (l.disburseTxId) s.add(l.disburseTxId); (l.payments || []).forEach(p => p.txId && s.add(p.txId)); }); policies().forEach(p => (p.payments || []).forEach(x => x.txId && s.add(x.txId))); return s; };
+  const linkedIds = () => { const s = new Set(); loans().forEach(l => { if (l.disburseTxId) s.add(l.disburseTxId); (l.payments || []).forEach(p => p.txId && s.add(p.txId)); (l.extra || []).forEach(e => e.txId && s.add(e.txId)); }); policies().forEach(p => (p.payments || []).forEach(x => x.txId && s.add(x.txId))); return s; };
 
   /** Everything a transaction could be linked to, most likely first. */
   function options(t) {
@@ -4923,11 +4929,12 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     loans().filter(isOpenLoan).forEach(l => {
       const taken = l.direction === 'taken';
       let role = null;
-      if (t.direction === 'out') role = taken ? 'pay' : (l.disburseTxId ? null : 'disb');
-      else role = taken ? (l.disburseTxId ? null : 'disb') : 'pay';
-      if (!role) return;
-      const c = L().candidates(l); const hit = (role === 'disb' ? c.disb : c.reps).some(x => x.id === t.id);
-      out.push({ v: 'loan:' + l.id + ':' + role, hit, group: 'Loans', label: role === 'disb' ? (taken ? 'Money I borrowed from ' : 'Money I lent to ') + l.name : (taken ? 'Repayment to ' : 'Repayment from ') + l.name });
+      // Every open loan is offered: repayments one way; the first amount — or a top-up — the other way
+      if (t.direction === 'out') role = taken ? 'pay' : (l.disburseTxId ? 'more' : 'disb');
+      else role = taken ? (l.disburseTxId ? 'more' : 'disb') : 'pay';
+      const c = L().candidates(l); const hit = role === 'more' ? false : (role === 'disb' ? c.disb : c.reps).some(x => x.id === t.id);
+      const label = role === 'disb' ? (taken ? 'Money I borrowed from ' : 'Money I lent to ') : role === 'more' ? (taken ? 'More money borrowed from ' : 'More money lent to ') : (taken ? 'Repayment to ' : 'Repayment from ');
+      out.push({ v: 'loan:' + l.id + ':' + role, hit, group: 'Loans', label: label + l.name });
     });
     if (t.direction === 'out') policies().filter(p => p.status !== 'cancelled').forEach(p => {
       const hit = P().poCandidates(p).some(x => x.id === t.id);
@@ -4959,7 +4966,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   }
   function unlink(t) {
     const c = currentLink(t); if (!c) return;
-    if (c.kind === 'loan') { const l = c.obj; if (c.role === 'disb') delete l.disburseTxId; else l.payments = (l.payments || []).filter(p => p.txId !== t.id); delete t.loanId; }
+    if (c.kind === 'loan') { const l = c.obj; if (c.role === 'disb') delete l.disburseTxId; else if (c.role === 'more') { const e = (l.extra || []).find(x => x.txId === t.id); if (e) l.principal = Math.round(((+l.principal || 0) - e.amount) * 100) / 100; l.extra = (l.extra || []).filter(x => x.txId !== t.id); } else l.payments = (l.payments || []).filter(p => p.txId !== t.id); delete t.loanId; }
     else if (c.kind === 'policy') c.obj.payments = (c.obj.payments || []).filter(x => x.txId !== t.id);
     else if (c.kind === 'saving') { const o = t.linkedSaving.orig; Object.assign(t, { direction: o.direction, accountId: o.accountId, category: o.category, subcategory: o.subcategory }); if (o.toAccountId) t.toAccountId = o.toAccountId; else delete t.toAccountId; delete t.linkedSaving; }
     audit('Payment unlinked', c.label);
