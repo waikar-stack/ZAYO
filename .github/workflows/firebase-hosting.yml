@@ -1,0 +1,27 @@
+name: Deploy to Firebase Hosting
+
+# Publishes the web app to https://zayo---personal-finance.web.app on every push to main.
+# Uses the same repository secret as the Market data workflow: FIREBASE_SERVICE_ACCOUNT
+# (the JSON key of a Firebase service account that has the "Firebase Hosting Admin" role).
+
+on:
+  push:
+    branches: [main]
+    paths: ['index.html', 'firebase-config.js', 'capacitor.js', 'firebase.json', '.github/workflows/firebase-hosting.yml']
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Collect the web app files
+        run: |
+          mkdir -p public
+          cp index.html firebase-config.js capacitor.js public/
+      - uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: zayo---personal-finance
+          channelId: live
