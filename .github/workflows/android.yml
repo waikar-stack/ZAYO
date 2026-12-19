@@ -61,6 +61,8 @@ jobs:
            'MainActivity.java': r'''package __PKG__;
 
           import android.os.Bundle;
+          import android.webkit.WebView;
+          import androidx.activity.OnBackPressedCallback;
           import com.getcapacitor.BridgeActivity;
 
           public class MainActivity extends BridgeActivity {
@@ -68,6 +70,17 @@ jobs:
               public void onCreate(Bundle savedInstanceState) {
                   registerPlugin(MpesaSmsPlugin.class);
                   super.onCreate(savedInstanceState);
+                  // Back button: let the app go back a screen (or close a sheet). Only on Home does ZAYO go to the background.
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                      @Override
+                      public void handleOnBackPressed() {
+                          WebView wv = (getBridge() != null) ? getBridge().getWebView() : null;
+                          if (wv == null) { moveTaskToBack(true); return; }
+                          wv.evaluateJavascript("(function(){try{return window.zayoBack?window.zayoBack():false}catch(e){return false}})()", value -> {
+                              if (!"true".equals(value)) moveTaskToBack(true);
+                          });
+                      }
+                  });
               }
           }
           ''',
