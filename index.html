@@ -4278,7 +4278,19 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
       <table class="t"><thead><tr><th>#</th><th>Due</th><th style="text-align:right">Amount</th><th></th></tr></thead><tbody>
         ${st.rows.map(r => `<tr><td>${r.n}</td><td>${dd(r.date, { day: 'numeric', month: 'short', year: '2-digit' })}</td><td class="num" style="text-align:right">${fmt(r.amount)}${r.interest ? `<div class="tiny muted">${fmt(r.principal)} + ${fmt(r.interest)} int.</div>` : ''}</td><td>${rowStatus(r, l)}</td></tr>`).join('')}
       </tbody></table>
-      <h3 style="margin:14px 0 6px">Payments <small class="muted">${fmt(st.paid)}</small></h3>
+      ${(() => { // every time money was lent / borrowed on this loan
+        const byTx = {}; S.transactions.forEach(t => byTx[t.id] = t);
+        const d = l.disburseTxId && byTx[l.disburseTxId];
+        const extras = (l.extra || []).map(e => { const t = e.txId && byTx[e.txId]; return { id: e.id, date: (t ? t.date : e.date || '').slice(0, 10), amount: t ? t.amount : +e.amount || 0, txId: e.txId, party: t ? t.party : '' }; });
+        const firstAmt = C.round2((+l.principal || 0) - extras.reduce((a, e) => a + e.amount, 0));
+        const rows = [{ first: true, date: d ? d.date.slice(0, 10) : l.startDate, amount: d ? d.amount : firstAmt, txId: d ? d.id : '', party: d ? d.party : '' }].concat(extras).sort((a, b) => a.date < b.date ? -1 : 1);
+        const total = rows.reduce((a, r) => a + r.amount, 0);
+        const gap = C.round2(st.paid - (sc.total || 0));
+        return `<h3 style="margin:14px 0 6px">${tk ? 'Money borrowed' : 'Money lent'} <small class="muted">${rows.length} time${rows.length === 1 ? '' : 's'} · ${fmt(total)}</small></h3>
+        ${gap > 0.5 ? alertBox('i', `You've ${tk ? 'repaid' : 'received'} <b>${fmt(gap)}</b> more than the amount on this loan. You probably ${tk ? 'borrowed' : 'lent'} more on other occasions — tap <b>Find M-PESA payments</b> to add them.`) : ''}
+        <div class="list">${rows.slice().reverse().map(r => `<div class="item" style="cursor:default"><div class="grow"><div class="t">${fmt(r.amount)}</div><div class="d">${r.date ? dlong(r.date) : '—'}${r.party ? ' · ' + esc(r.party) : ''} · ${r.first ? '<span class="chip">first amount</span>' : '<span class="chip">added</span>'}${r.txId ? ' <span class="chip g">linked transaction</span>' : r.first ? ' <span class="chip o">not linked</span>' : ''}</div></div>${r.first ? (r.txId ? `<button class="btn sm ghost" data-act="lnDisbDel" data-id="${l.id}">Unlink</button>` : '') : `<button class="btn sm ghost" data-act="lnMoreDel" data-id="${l.id}" data-e="${r.id}">Remove</button>`}</div>`).join('')}</div>`;
+      })()}
+      <h3 style="margin:14px 0 6px">${tk ? 'Repayments' : 'Repayments received'} <small class="muted">${st.payments.length} · ${fmt(st.paid)}</small></h3>
       ${st.payments.length ? `<div class="list">${st.payments.slice().reverse().map(p => `<div class="item" style="cursor:default"><div class="grow"><div class="t">${fmt(p.amount)}</div><div class="d">${dlong(p.date)}${p.note ? ' · ' + esc(p.note) : ''}${p.txId ? ' · <span class="chip g">linked transaction</span>' : ''}</div></div><button class="btn sm ghost" data-act="lnPayDel" data-id="${l.id}" data-p="${p.id}">Remove</button></div>`).join('')}</div>` : '<div class="empty small">No payments recorded yet.</div>'}
       <div class="tiny muted" style="margin-top:8px">Started ${dlong(l.startDate)} with ${fmt(sc.principal)}${sc.fees ? ' · upfront fees ' + fmt(sc.fees) : ''}.${l.note ? ' ' + esc(l.note) : ''}</div>
       <div class="btns" style="margin-top:14px">
@@ -4357,13 +4369,16 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     const sd = C.parseISO(l.startDate);
     const disb = l.disburseTxId ? [] : pool.filter(t => t.direction === giveDir && Math.abs(C.diffDays(sd, C.parseISO(t.date))) <= 7 && t.amount >= l.principal * 0.8 && t.amount <= l.principal * 1.05);
     const reps = pool.filter(t => t.direction === repayDir && t.date.slice(0, 10) >= l.startDate);
-    return { disb, reps, hasKeys: keys.length || pkeys.size };
+    const disbIds = new Set(disb.map(t => t.id));
+    const more = pool.filter(t => t.direction === giveDir && !disbIds.has(t.id) && t.type !== 'airtime' && t.category !== 'Bills');
+    return { disb, reps, more, hasKeys: keys.length || pkeys.size };
   }
   function findSheet(l) {
     const c = candidates(l); const tk = isTaken(l);
     const row = (t, kind) => `<div class="item" style="cursor:default"><div class="grow"><div class="t ell">${esc(t.party || '')}</div><div class="d">${dlong(t.date)} · ${esc(t.category)} › ${esc(t.subcategory)}</div></div><div class="a"><div class="num">${fmt(t.amount)}</div><button class="btn sm" style="margin-top:4px" data-act="lnLink" data-id="${l.id}" data-tx="${t.id}" data-k="${kind}">Link</button></div></div>`;
     sheet('Find payments · ' + who(l), `${!c.hasKeys ? alertBox('i', 'Add the name that appears in your SMS (Edit › “Names in M-PESA / bank SMS”) or pick a tagged person to get better matches. Showing transactions that mention “' + esc(who(l)) + '”.') : ''}
       ${c.disb.length ? `<h3 style="margin:6px 0">${tk ? 'Money you received' : 'Money you sent'} <small class="muted">so it isn't counted as ${tk ? 'income' : 'spending'}</small></h3>${c.disb.map(t => row(t, 'disb')).join('')}` : ''}
+      ${c.more.length ? `<h3 style="margin:12px 0 6px">${tk ? 'More money you received' : 'More money you sent'} <small class="muted">${c.more.length} · link the ones that were ${tk ? 'borrowed' : 'lent'} — each adds to the loan</small></h3>${c.more.map(t => row(t, l.disburseTxId ? 'more' : 'disb')).join('')}` : ''}
       <h3 style="margin:12px 0 6px">${tk ? 'Repayments you made' : 'Repayments you received'} <small class="muted">${c.reps.length}</small></h3>
       ${c.reps.length ? c.reps.map(t => row(t, 'pay')).join('') + `<div class="btns" style="margin-top:10px"><button class="btn p" data-act="lnLinkAll" data-id="${l.id}">Link all ${c.reps.length}</button></div>` : '<div class="empty small">No matching transactions found since ' + dlong(l.startDate) + '.</div>'}
       <div class="btns" style="margin-top:10px"><button class="btn" data-act="lnOpen" data-id="${l.id}">Back to loan</button></div>`);
@@ -4402,6 +4417,18 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     lnOpen: (el) => detail(el.dataset.id),
     lnPay: (el) => payForm(byId(el.dataset.id)),
     lnFind: (el) => findSheet(byId(el.dataset.id)),
+    lnMoreDel: (el) => {
+      const l = byId(el.dataset.id); const e = (l.extra || []).find(x => x.id === el.dataset.e); if (!e) return;
+      const S = getS(); const t = e.txId && S.transactions.find(x => x.id === e.txId);
+      l.extra = l.extra.filter(x => x !== e); l.principal = C.round2((+l.principal || 0) - ((t ? t.amount : +e.amount) || 0));
+      if (t) { delete t.loanId; Object.assign(t, { category: 'Other', subcategory: 'Uncategorised', verified: false, confidence: 0 }); }
+      audit('Loan amount removed', who(l) + ' · ' + fmt(t ? t.amount : e.amount)); save(t ? [t.id] : []); detail(l.id);
+    },
+    lnDisbDel: (el) => {
+      const l = byId(el.dataset.id); const S = getS(); const t = S.transactions.find(x => x.id === l.disburseTxId);
+      delete l.disburseTxId; if (t) { delete t.loanId; Object.assign(t, { category: 'Other', subcategory: 'Uncategorised', verified: false, confidence: 0 }); }
+      audit('Loan payment unlinked', who(l)); save(t ? [t.id] : []); detail(l.id);
+    },
     lnLink: (el) => { const l = byId(el.dataset.id); const id = linkTx(l, el.dataset.tx, el.dataset.k); audit('Loan transaction linked', who(l)); persist(id ? [id] : []); render(); findSheet(l); },
     lnLinkAll: (el) => { const l = byId(el.dataset.id); const ids = candidates(l).reps.map(t => linkTx(l, t.id, 'pay')).filter(Boolean); audit('Loan repayments linked', who(l) + ' · ' + ids.length); persist(ids); render(); detail(l.id); toast('Linked ' + ids.length + ' payment' + (ids.length === 1 ? '' : 's')); },
     lnPayDel: (el) => { if (!X.confirmInline(el, 'Tap again')) return; const l = byId(el.dataset.id); const p = (l.payments || []).find(x => x.id === el.dataset.p); l.payments = (l.payments || []).filter(x => x.id !== el.dataset.p); const ids = []; if (p && p.txId) { const t = getS().transactions.find(x => x.id === p.txId); if (t) { delete t.loanId; ids.push(t.id); } } audit('Loan payment removed', who(l)); persist(ids); render(); detail(l.id); },
