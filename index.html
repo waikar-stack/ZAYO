@@ -238,6 +238,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     'Health': ['Medical', 'Pharmacy', 'Medical insurance'],
     'Financial': ['Loan repayment', 'Fuliza repayment', 'Fuliza charges', 'M-PESA charges', 'Bank charges', 'Insurance premium'],
     'Family': ['Family support', 'Gifts & occasions'],
+    'Chamas & Groups': ['Welfare contributions', 'Registration & membership', 'Fines & penalties', 'Events & harambees', 'Other group costs'],
     'Children': ['Diapers & wipes', 'Formula & baby food', 'Baby supplies & clothing', 'Childcare & nanny', 'Clinic & vaccines', 'Toys & activities', 'Other child costs'],
     'Lifestyle': ['Entertainment', 'Shopping', 'Personal care', 'Subscriptions', 'Fitness'],
     'Savings': ['Emergency fund', 'Short-term savings', 'Long-term savings'],
@@ -247,7 +248,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   };
   const CATEGORY_COLORS = {
     Food: '#C08A4E', Transport: '#5F7F6E', Housing: '#1F3D2F', Utilities: '#7E9C8A', Education: '#8C6A4F',
-    Health: '#B9776B', Financial: '#B5483D', Family: '#D4A373', Children: '#E3A857', Lifestyle: '#A0522D', Savings: '#3F7D58',
+    Health: '#B9776B', Financial: '#B5483D', Family: '#D4A373', 'Chamas & Groups': '#8E6C8A', Children: '#E3A857', Lifestyle: '#A0522D', Savings: '#3F7D58',
     Investments: '#6B8F71', Other: '#B3A899', Income: '#3F7D58', Transfer: '#9A8C7A'
   };
   // Categories that are not "spending"
@@ -264,6 +265,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     { id: 'internet', name: 'Internet', group: 'Essential', match: [['Utilities', 'Internet']] },
     { id: 'school', name: 'School fees', group: 'Essential', match: [['Education', '*']] },
     { id: 'children', name: 'Children', group: 'Essential', match: [['Children', '*']] },
+    { id: 'groups', name: 'Chamas & groups', group: 'Obligations', match: [['Chamas & Groups', '*']] },
     { id: 'loans', name: 'Loans & credit', group: 'Obligations', match: [['Financial', 'Loan repayment'], ['Financial', 'Fuliza charges'], ['Financial', 'M-PESA charges'], ['Financial', 'Bank charges']] },
     { id: 'insurance', name: 'Insurance', group: 'Obligations', match: [['Financial', 'Insurance premium'], ['Health', 'Medical insurance']] },
     { id: 'family', name: 'Family support', group: 'Obligations', match: [['Family', '*']] },
@@ -282,6 +284,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 
   // Keyword dictionary for merchant-based classification. Order matters: first match wins.
   const MERCHANTS = [
+    [/\bWELFARE\b/, 'Chamas & Groups', 'Welfare contributions'],
+    [/\bHARAMBEE\b/, 'Chamas & Groups', 'Events & harambees'],
     [/\b(PAMPERS|HUGGIES|SOFTCARE|MOLFIX|SNUGGY|BEBEM|DIAPERS?|NAPPIES|BABY ?WIPES)/, 'Children', 'Diapers & wipes'],
     [/\b(LACTOGEN|SIMILAC|NAN ?(PRO|OPTIPRO|1|2|3)?\b|S-?26|APTAMIL|CERELAC|BEBELAC|INFANT FORMULA|BABY FOOD)/, 'Children', 'Formula & baby food'],
     [/\b(DAY ?CARE|CRECHE|CHILD ?CARE|PLAYGROUP|NANNY|BABY ?SITTER)/, 'Children', 'Childcare & nanny'],
@@ -1184,7 +1188,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   // ---------- Assistant (rule-based over real data) ----------
   function findCategory(q) {
     q = q.toLowerCase();
-    const syn = { baby: ['Children'], babies: ['Children'], children: ['Children'], kids: ['Children'], child: ['Children'], diapers: ['Children', 'Diapers & wipes'], diaper: ['Children', 'Diapers & wipes'], pampers: ['Children', 'Diapers & wipes'], formula: ['Children', 'Formula & baby food'], nanny: ['Children', 'Childcare & nanny'], daycare: ['Children', 'Childcare & nanny'], food: ['Food'], groceries: ['Food', 'Groceries'], 'eating out': ['Food', 'Eating out'], lunch: ['Food', 'Eating out'], transport: ['Transport'], fuel: ['Transport', 'Fuel'], matatu: ['Transport', 'Matatu & bus'], uber: ['Transport', 'Ride-hailing'], rent: ['Housing', 'Rent'], electricity: ['Utilities', 'Electricity'], kplc: ['Utilities', 'Electricity'], tokens: ['Utilities', 'Electricity'], water: ['Utilities', 'Water'], internet: ['Utilities', 'Internet'], wifi: ['Utilities', 'Internet'], airtime: ['Utilities', 'Airtime & data'], utilities: ['Utilities'], school: ['Education'], education: ['Education'], health: ['Health'], medical: ['Health'], loan: ['Financial', 'Loan repayment'], fuliza: ['Financial', 'Fuliza charges'], charges: ['Financial', 'M-PESA charges'], fees: ['Financial', 'M-PESA charges'], family: ['Family'], entertainment: ['Lifestyle', 'Entertainment'], shopping: ['Lifestyle', 'Shopping'], lifestyle: ['Lifestyle'], subscriptions: ['Lifestyle', 'Subscriptions'], tv: ['Utilities', 'TV'], insurance: ['Financial', 'Insurance premium'], gym: ['Lifestyle', 'Fitness'] };
+    const syn = { chama: ['Chamas & Groups'], chamas: ['Chamas & Groups'], welfare: ['Chamas & Groups', 'Welfare contributions'], harambee: ['Chamas & Groups', 'Events & harambees'], fines: ['Chamas & Groups', 'Fines & penalties'], baby: ['Children'], babies: ['Children'], children: ['Children'], kids: ['Children'], child: ['Children'], diapers: ['Children', 'Diapers & wipes'], diaper: ['Children', 'Diapers & wipes'], pampers: ['Children', 'Diapers & wipes'], formula: ['Children', 'Formula & baby food'], nanny: ['Children', 'Childcare & nanny'], daycare: ['Children', 'Childcare & nanny'], food: ['Food'], groceries: ['Food', 'Groceries'], 'eating out': ['Food', 'Eating out'], lunch: ['Food', 'Eating out'], transport: ['Transport'], fuel: ['Transport', 'Fuel'], matatu: ['Transport', 'Matatu & bus'], uber: ['Transport', 'Ride-hailing'], rent: ['Housing', 'Rent'], electricity: ['Utilities', 'Electricity'], kplc: ['Utilities', 'Electricity'], tokens: ['Utilities', 'Electricity'], water: ['Utilities', 'Water'], internet: ['Utilities', 'Internet'], wifi: ['Utilities', 'Internet'], airtime: ['Utilities', 'Airtime & data'], utilities: ['Utilities'], school: ['Education'], education: ['Education'], health: ['Health'], medical: ['Health'], loan: ['Financial', 'Loan repayment'], fuliza: ['Financial', 'Fuliza charges'], charges: ['Financial', 'M-PESA charges'], fees: ['Financial', 'M-PESA charges'], family: ['Family'], entertainment: ['Lifestyle', 'Entertainment'], shopping: ['Lifestyle', 'Shopping'], lifestyle: ['Lifestyle'], subscriptions: ['Lifestyle', 'Subscriptions'], tv: ['Utilities', 'TV'], insurance: ['Financial', 'Insurance premium'], gym: ['Lifestyle', 'Fitness'] };
     const keys = Object.keys(syn).sort((a, b) => b.length - a.length);
     for (const k of keys) if (q.includes(k)) return syn[k];
     for (const c of Object.keys(CATEGORIES)) if (q.includes(c.toLowerCase())) return [c];
@@ -4286,7 +4290,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     const tk = e.direction === 'taken';
     const types = tk ? C.LOAN_TYPES_TAKEN : C.LOAN_TYPES_GIVEN;
     const ppl = (S.people || []).slice().sort((a, b) => a.name < b.name ? -1 : 1);
-    sheet((l ? 'Edit ' : 'New ') + (tk ? 'loan I took' : 'loan I gave'), `<form data-form="lnSave" data-id="${l ? l.id : ''}" data-dir="${e.direction}" data-tx="${!l && e.fromTx ? e.fromTx : ''}">
+    sheet((l ? 'Edit ' : 'New ') + (tk ? 'loan I took' : 'loan I gave'), `<form data-form="lnSave" data-id="${l ? l.id : ''}" data-dir="${e.direction}" data-tx="${!l && e.fromTx ? e.fromTx : ''}" data-chama="${!l && e.chamaId ? e.chamaId : ''}">
       ${!l && e.fromTx ? alertBox('i', `This ${tk ? 'money you received' : 'payment'} will be linked as the start of the loan, so it isn't counted as ${tk ? 'income' : 'spending'}.`) : ''}
       <label class="f"><span>${tk ? 'Lender' : 'Borrower'}</span><input class="in" name="name" required value="${esc(e.name)}" placeholder="${tk ? 'e.g. KCB, Stima Sacco, Tala, Mum' : 'e.g. Brian Otieno'}"></label>
       <div class="frow"><label class="f"><span>Type</span><select class="in" name="type">${types.map(t => `<option ${e.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
@@ -4444,6 +4448,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
       delete l.needsPlan;
       Object.assign(l, x, { name: (fd.get('name') || '').trim(), type: fd.get('type'), personId: fd.get('personId') || '', matchKeyword: (fd.get('matchKeyword') || '').trim(), note: (fd.get('note') || '').trim() });
       if (l.personId && !l.matchKeyword) { const p = (getS().people || []).find(y => y.id === l.personId); if (p && p.keys && p.keys.length) l.matchKeyword = p.keys.join(', '); }
+      if (!id && form.dataset.chama) l.chamaId = form.dataset.chama;
       if (!id) loans().push(l);
       audit(id ? 'Loan edited' : 'Loan added', who(l) + ' · ' + fmt(l.principal));
       const fromTx = !id && form.dataset.tx ? linkTx(l, form.dataset.tx, 'disb') : null;
@@ -4610,6 +4615,25 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
 
   // ---------------- Savings & investments ----------------
   const isSaveAcc = (a) => !a.archived && (a.type === 'savings' || a.type === 'investment');
+  const isChama = (a) => a && a.kind === 'chama';
+  const accKind = (a) => isChama(a) ? 'Chama / group' : a.type === 'investment' ? 'Investment' : 'Savings';
+  /** A chama is tracked as a savings account: contributions in, payouts / share-outs out. */
+  function chamaCard(a) {
+    const z = sinceStart(a); const net = C.round2(z.dep - z.wd); const today = td();
+    const members = +a.members || 0; const contrib = +a.monthlyTarget || 0;
+    const pot = +a.payoutAmount || (members && contrib ? members * contrib : 0);
+    const loans = (getS().loans || []).filter(l => !l.deleted && l.status !== 'closed' && l.chamaId === a.id);
+    const lines = [];
+    if (a.payoutDate) lines.push(a.payoutDate >= today ? `Your merry-go-round turn: <b>${dlong(a.payoutDate)}</b>${pot ? ' · about <b>' + fmt(pot) + '</b>' : ''}` : `Your merry-go-round turn was ${dlong(a.payoutDate)}${pot ? ' (about ' + fmt(pot) + ')' : ''}.`);
+    if (contrib) lines.push(`Contribution <b>${fmt(contrib)}</b> a month${a.saveDay ? ' on the ' + a.saveDay + ordinal(a.saveDay) : ''}${members ? ' · ' + members + ' members' : ''}`);
+    if (+a.welfare) lines.push(`Welfare <b>${fmt(+a.welfare)}</b> a month (an expense: Chamas & Groups › Welfare contributions)`);
+    loans.forEach(l => lines.push(`Loan from this group: <a href="#" data-act="lnOpen" data-id="${l.id}">${esc(l.name)}</a>`));
+    return `<div class="card" style="box-shadow:none;background:var(--cream);margin:0 0 12px"><div class="tiny muted">Your position in the group</div>
+      <div class="num" style="font-size:22px"><b class="${net < 0 ? 'neg' : ''}">${fmt(Math.abs(net))}</b></div>
+      <div class="small">${net >= 0 ? 'Paid in, not yet received back — the group owes you this.' : 'Received more than you have paid in so far — your coming contributions repay the group.'}</div>
+      ${lines.length ? `<div class="small" style="margin-top:8px;display:grid;gap:4px">${lines.map(x => `<div>${x}</div>`).join('')}</div>` : ''}
+      <div class="tiny muted" style="margin-top:8px">Contributions and payouts are moved between your accounts, not counted as spending or income. Only money you won't get back — welfare, joining fees, fines, harambees — goes under the Chamas & Groups category. Dividends or interest from the group are income.</div></div>`;
+  }
   function flows(a, from, to) {
     const S = getS(); let dep = 0, wd = 0, growth = 0;
     S.transactions.forEach(t => {
@@ -4639,9 +4663,9 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
         ${target ? `<div style="margin-top:10px">${barHtml(Math.max(0, thisMonth) / target, '')}<div class="tiny" style="opacity:.8;margin-top:4px">${pct(Math.max(0, thisMonth) / target)} of this month's savings target</div></div>` : ''}</div>
       <div class="btns" style="margin-bottom:12px"><button class="btn p" data-act="svMove" data-k="dep" data-id="">${ic.down}Save money</button><button class="btn" data-act="svNew">${ic.plus}Add savings or investment account</button></div>
       ${window.FinLinks ? window.FinLinks.suggestCard('savings') : ''}
-      ${rows.length ? '' : alertBox('i', 'Add your M-Shwari, SACCO, money market fund, fixed deposit or T-bill as an account of type “Savings account” or “Investment account”.')}
+      ${rows.length ? '' : alertBox('i', 'Add your M-Shwari, SACCO, chama, money market fund, fixed deposit or T-bill here with “Add savings or investment account”.')}
       ${rows.map(x => { const a = x.a; const tgt = +a.monthlyTarget || 0; const maxH = Math.max(1, ...x.hist.map(Math.abs));
-        return `<div class="card" data-act="svOpen" data-id="${a.id}" style="cursor:pointer"><div class="row between"><div><h3 style="margin:0">${esc(a.name)}</h3><div class="tiny muted">${a.type === 'investment' ? 'Investment' : 'Savings'}${a.provider ? ' · ' + esc(a.provider) : ''}${a.rate ? ' · ' + a.rate + '% a year' : ''}${a.lockedUntil ? ' · locked until ' + dd(a.lockedUntil, { day: 'numeric', month: 'short', year: 'numeric' }) : ''}</div></div><div style="text-align:right"><div class="num" style="font-size:18px"><b>${fmt(x.bal)}</b></div>${a.rate ? `<div class="tiny muted">≈ ${fmt(x.bal * a.rate / 1200)}/month interest</div>` : ''}</div></div>
+        return `<div class="card" data-act="svOpen" data-id="${a.id}" style="cursor:pointer"><div class="row between"><div><h3 style="margin:0">${esc(a.name)}</h3><div class="tiny muted">${accKind(a)}${a.provider ? ' · ' + esc(a.provider) : ''}${a.rate ? ' · ' + a.rate + '% a year' : ''}${a.lockedUntil ? ' · locked until ' + dd(a.lockedUntil, { day: 'numeric', month: 'short', year: 'numeric' }) : ''}</div></div><div style="text-align:right"><div class="num" style="font-size:18px"><b>${fmt(x.bal)}</b></div>${a.rate ? `<div class="tiny muted">≈ ${fmt(x.bal * a.rate / 1200)}/month interest</div>` : ''}</div></div>
           ${tgt ? `<div style="margin-top:8px">${barHtml(Math.max(0, x.m.net) / tgt, x.m.net >= tgt ? '' : 'o')}<div class="tiny muted">${fmt(Math.max(0, x.m.net))} of ${fmt(tgt)} this month${x.m.net >= tgt ? ' ✓' : ' · ' + fmt(tgt - Math.max(0, x.m.net)) + ' to go'}${a.saveDay ? ' · due on the ' + a.saveDay + ordinal(a.saveDay) : ''}</div></div>` : `<div class="tiny muted" style="margin-top:6px">This month: ${x.m.net >= 0 ? '+' : ''}${fmt(x.m.net)} · <a href="#" data-act="svOpen" data-id="${a.id}">set a monthly target</a></div>`}
           <div class="row" style="gap:4px;align-items:flex-end;height:36px;margin-top:8px">${x.hist.map((v, i) => `<div title="${fmt(v)}" style="flex:1;height:${Math.max(2, Math.abs(v) / maxH * 34)}px;background:${v >= 0 ? '#6E9B7E' : '#B5483D'};border-radius:3px;opacity:${i === 5 ? 1 : .6}"></div>`).join('')}</div>
           <div class="tiny muted">Money in, less withdrawals, last 6 months</div>
@@ -4655,8 +4679,9 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     const moves = U.svAll ? allMoves : allMoves.slice(0, 15);
     const z = sinceStart(a); const yrs = {};
     allMoves.forEach(t => { if (z.start && t.date < z.start) return; const inn = t.toAccountId === a.id || (t.accountId === a.id && t.direction === 'in' && t.category !== 'Income'); if (inn) { const y = t.date.slice(0, 4); yrs[y] = (yrs[y] || 0) + t.amount; } });
-    sheet(a.name, `<div class="row between" style="margin-bottom:10px"><div class="small muted">${a.type === 'investment' ? 'Investment account' : 'Savings account'}</div><b class="num" style="font-size:20px">${fmt(bal)}</b></div>
-      <div class="btns" style="margin-bottom:12px"><button class="btn p" data-act="svMove" data-k="dep" data-id="${a.id}">${ic.down}Add money</button><button class="btn" data-act="svMove" data-k="wd" data-id="${a.id}">${ic.up}Withdraw</button><button class="btn" data-act="svMove" data-k="int" data-id="${a.id}">${ic.trend}Interest / growth</button></div>
+    sheet(a.name, `<div class="row between" style="margin-bottom:10px"><div class="small muted">${isChama(a) ? 'Chama / group' : a.type === 'investment' ? 'Investment account' : 'Savings account'}</div><b class="num" style="font-size:20px">${fmt(bal)}</b></div>
+      <div class="btns" style="margin-bottom:12px"><button class="btn p" data-act="svMove" data-k="dep" data-id="${a.id}">${ic.down}${isChama(a) ? 'Contribution' : 'Add money'}</button><button class="btn" data-act="svMove" data-k="wd" data-id="${a.id}">${ic.up}${isChama(a) ? 'Payout / share-out' : 'Withdraw'}</button><button class="btn" data-act="svMove" data-k="int" data-id="${a.id}">${ic.trend}${isChama(a) ? 'Dividend / profit' : 'Interest / growth'}</button></div>
+      ${isChama(a) ? `<div class="btns" style="margin:-4px 0 12px"><button class="btn sm" data-act="chLoan" data-id="${a.id}">${ic.coins.replace('<svg', '<svg width="14" height="14"')}Loan from this group</button></div>${chamaCard(a)}` : ''}
       <div class="card" style="box-shadow:none;background:var(--cream);margin:0 0 12px"><div class="tiny muted">Paid to date${z.start ? ' · since ' + dlong(z.start) : ''}</div><div class="num" style="font-size:22px"><b>${fmt(z.dep)}</b></div>
         <div class="row" style="gap:14px;flex-wrap:wrap;margin-top:4px"><span class="small">Withdrawn <b class="num">${fmt(z.wd)}</b></span><span class="small">Interest / growth <b class="num pos">${fmt(z.growth)}</b></span>${z.months ? `<span class="small">≈ <b class="num">${fmt(z.perMonth)}</b> a month over ${z.months} month${z.months === 1 ? '' : 's'}</span>` : ''}</div>
         ${Object.keys(yrs).length ? `<div class="tiny muted" style="margin-top:6px">${Object.entries(yrs).sort().map(([y, v]) => y + ': ' + fmt(v)).join(' · ')}</div>` : ''}
@@ -4664,10 +4689,12 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
       <form data-form="svSave" data-id="${a.id}">
         <label class="f"><span>Started saving here on</span><input class="in" name="startDate" type="date" value="${esc(a.startDate || a.openingDate || '')}"></label>
         <div class="frow"><label class="f"><span>Provider</span><input class="in" name="provider" value="${esc(a.provider || '')}" placeholder="e.g. Stima Sacco, CIC, Equity"></label><label class="f"><span>Interest / return % a year</span><input class="in" name="rate" type="number" min="0" step="any" value="${esc(a.rate || '')}"></label></div>
-        <div class="frow"><label class="f"><span>Monthly saving target (KES)</span><input class="in" name="monthlyTarget" type="number" min="0" value="${esc(a.monthlyTarget || '')}"></label><label class="f"><span>Save on day of month</span><input class="in" name="saveDay" type="number" min="1" max="31" value="${esc(a.saveDay || '')}" placeholder="optional"></label></div>
-        <label class="f"><span>Locked until (fixed deposits, T-bills)</span><input class="in" name="lockedUntil" type="date" value="${esc(a.lockedUntil || '')}"></label>
+        ${isChama(a) ? `<div class="frow"><label class="f"><span>Members</span><input class="in" name="members" type="number" min="0" value="${esc(a.members || '')}"></label><label class="f"><span>Welfare per month (KES)</span><input class="in" name="welfare" type="number" min="0" value="${esc(a.welfare || '')}" placeholder="if any"></label></div>
+        <div class="frow"><label class="f"><span>My merry-go-round turn</span><input class="in" name="payoutDate" type="date" value="${esc(a.payoutDate || '')}"></label><label class="f"><span>Expected payout (KES)</span><input class="in" name="payoutAmount" type="number" min="0" value="${esc(a.payoutAmount || '')}" placeholder="${(+a.members || 0) * (+a.monthlyTarget || 0) || 'members × contribution'}"></label></div>` : ''}
+        <div class="frow"><label class="f"><span>${isChama(a) ? 'Contribution per month (KES)' : 'Monthly saving target (KES)'}</span><input class="in" name="monthlyTarget" type="number" min="0" value="${esc(a.monthlyTarget || '')}"></label><label class="f"><span>${isChama(a) ? 'Contribution day of month' : 'Save on day of month'}</span><input class="in" name="saveDay" type="number" min="1" max="31" value="${esc(a.saveDay || '')}" placeholder="optional"></label></div>
+        ${isChama(a) ? '' : `<label class="f"><span>Locked until (fixed deposits, T-bills)</span><input class="in" name="lockedUntil" type="date" value="${esc(a.lockedUntil || '')}"></label>`}
         <div class="btns"><button class="btn" type="submit">Save details</button><button class="btn ghost" type="button" data-act="editAcc" data-id="${a.id}">Account settings</button></div></form>
-      <div class="tiny muted" style="margin:6px 0 12px">With a target and a day, ZAYO puts the saving on your calendar and reminds you.</div>
+      <div class="tiny muted" style="margin:6px 0 12px">${isChama(a) ? 'With a contribution and a day, ZAYO puts contributions, welfare and your payout turn on your calendar. Add the group’s paybill or name as it appears in M-PESA under Account settings › “Names in SMS” so payments are matched automatically.' : 'With a target and a day, ZAYO puts the saving on your calendar and reminds you.'}</div>
       <h3 style="margin:8px 0 4px">${U.svAll ? 'All movements' : 'Recent movements'} <small class="muted">${allMoves.length > 15 ? `<a href="#" data-act="svAll" data-id="${a.id}">${U.svAll ? 'Show recent' : 'Show all ' + allMoves.length}</a>` : ''}</small></h3>${moves.map(t => { const inn = t.toAccountId === a.id || (t.accountId === a.id && t.direction === 'in'); return `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span class="ell">${esc(t.party || t.note || '')} <span class="tiny muted">${dd(t.date)}</span></span><span class="num ${inn ? 'pos' : ''}">${inn ? '+' : '-'}${fmt(t.amount).replace('KES ', '')}</span></div>`; }).join('') || '<div class="empty small">No movements yet.</div>'}`);
   }
   function svNewForm(pre) {
@@ -4675,7 +4702,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     sheet('New savings or investment account', `<form data-form="svNew" data-tx="${e.fromTx || ''}">
       ${e.fromTx ? alertBox('i', 'This payment will be moved into the new account, so it counts as saving instead of spending.') : ''}
       <label class="f"><span>Account name</span><input class="in" name="name" required value="${esc(e.name)}" placeholder="e.g. Stima Sacco deposits, CIC money market"></label>
-      <div class="frow"><label class="f"><span>Type</span><select class="in" name="type"><option value="savings" ${e.type === 'savings' ? 'selected' : ''}>Savings</option><option value="investment" ${e.type === 'investment' ? 'selected' : ''}>Investment</option></select></label><label class="f"><span>Provider</span><input class="in" name="provider" value="${esc(e.provider)}"></label></div>
+      <div class="frow"><label class="f"><span>Type</span><select class="in" name="type"><option value="savings" ${e.type === 'savings' ? 'selected' : ''}>Savings</option><option value="investment" ${e.type === 'investment' ? 'selected' : ''}>Investment</option><option value="chama" ${e.type === 'chama' ? 'selected' : ''}>Chama / group</option></select></label><label class="f"><span>Provider</span><input class="in" name="provider" value="${esc(e.provider)}"></label></div>
       <div class="frow"><label class="f"><span>Started saving here on</span><input class="in" name="startDate" type="date" value="${esc(e.startDate)}"></label><label class="f"><span>Balance before that (KES)</span><input class="in" name="opening" type="number" min="0" step="any" value="${esc(e.opening)}" placeholder="0"></label></div>
       ${e.fromTx && e.party ? `<label class="small" style="display:flex;gap:8px;align-items:center;margin:4px 0 12px"><input type="checkbox" name="remember" checked> Treat future payments to “${esc(e.party)}” as saving into this account</label>` : ''}
       <button class="btn p" type="submit">Create account</button></form>`);
@@ -4795,6 +4822,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
 
   // ---------------- Actions & forms ----------------
   const A = {
+    chLoan: (el) => { const a = getS().accounts.find(x => x.id === el.dataset.id); if (!a || !window.FinLoans) return; window.FinLoans.newFromTx('taken', { name: a.name, type: 'Chama loan', matchKeyword: [a.provider].concat(a.aliases || []).filter(Boolean).join(', '), chamaId: a.id }); },
     moMode: (el) => { U.mode = el.dataset.m; U.idx = 0; render(); },
     moStep: (el) => { U.idx = Math.max(0, Math.min(11, U.idx + +el.dataset.d)); render(); },
     moPick: (el) => { U.idx = +el.dataset.i; render(); },
@@ -4836,13 +4864,14 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   }
   const F = {
     svNew: (fd, form) => {
-      const S = getS(); const a = { id: 'acc_' + uid(), name: fd.get('name').trim(), type: fd.get('type'), provider: (fd.get('provider') || '').trim(), startDate: fd.get('startDate') || '', opening: +fd.get('opening') || 0, openingDate: fd.get('startDate') || '', aliases: [] };
+      const S = getS(); const ty = fd.get('type'); const a = { id: 'acc_' + uid(), name: fd.get('name').trim(), type: ty === 'chama' ? 'savings' : ty, provider: (fd.get('provider') || '').trim(), startDate: fd.get('startDate') || '', opening: +fd.get('opening') || 0, openingDate: fd.get('startDate') || '', aliases: [] };
+      if (ty === 'chama') a.kind = 'chama';
       S.accounts.push(a); audit('Account added', a.name);
       const tx = form.dataset.tx; const ids = [];
       if (tx && window.FinLinks) { const t = S.transactions.find(x => x.id === tx); if (t) ids.push(...window.FinLinks.linkTx(t, 'sav:' + a.id, fd.get('remember') === 'on')); }
       persist(ids); render(); svSheet(a); toast(ids.length ? 'Account created and the payment moved into it' : 'Account created');
     },
-    svSave: (fd, form) => { const a = getS().accounts.find(x => x.id === form.dataset.id); Object.assign(a, { startDate: fd.get('startDate') || '', provider: (fd.get('provider') || '').trim(), rate: +fd.get('rate') || 0, monthlyTarget: +fd.get('monthlyTarget') || 0, saveDay: +fd.get('saveDay') || '', lockedUntil: fd.get('lockedUntil') || '' }); audit('Savings account updated', a.name); persist([]); render(); toast('Saved'); svSheet(a); },
+    svSave: (fd, form) => { const a = getS().accounts.find(x => x.id === form.dataset.id); Object.assign(a, { startDate: fd.get('startDate') || '', provider: (fd.get('provider') || '').trim(), rate: +fd.get('rate') || 0, monthlyTarget: +fd.get('monthlyTarget') || 0, saveDay: +fd.get('saveDay') || '', lockedUntil: fd.get('lockedUntil') || '' }); if (isChama(a)) Object.assign(a, { members: +fd.get('members') || '', welfare: +fd.get('welfare') || '', payoutDate: fd.get('payoutDate') || '', payoutAmount: +fd.get('payoutAmount') || '' }); audit('Savings account updated', a.name); persist([]); render(); toast('Saved'); svSheet(a); },
     svMove: (fd, form) => {
       const S = getS(); const k = form.dataset.k; const a = S.accounts.find(x => x.id === fd.get('acc')); const amount = C.round2(+fd.get('amount') || 0); if (!a || !amount) return;
       const base = { id: uid(), source: 'manual', amount, fee: 0, date: fd.get('date') + 'T12:00', verified: true, confidence: 1, method: 'manual', createdAt: new Date().toISOString() };
@@ -4875,8 +4904,14 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
       C.lastMonths(3, T).concat([C.monthKey(C.dateOnly(C.addMonths(T, 1))), C.monthKey(C.dateOnly(C.addMonths(T, 2)))]).forEach(k => {
         const [f, t] = C.monthRange(k); const d = C.parseISO(f); const date = C.dateOnly(new Date(d.getFullYear(), d.getMonth(), Math.min(+a.saveDay, C.daysInMonth(d))));
         const done = flows(a, f, t).net >= +a.monthlyTarget - 0.5;
-        out.push({ id: 'sv_' + a.id + '_' + k, accountId: a.id, title: 'Save to ' + a.name, type: 'Savings', date, amount: +a.monthlyTarget, direction: 'out', recur: 'none', reminderDays: 2, paidDates: done ? [date] : [] });
+        out.push({ id: 'sv_' + a.id + '_' + k, accountId: a.id, title: (isChama(a) ? 'Chama contribution · ' : 'Save to ') + a.name, type: 'Savings', date, amount: +a.monthlyTarget, direction: 'out', recur: 'none', reminderDays: 2, paidDates: done ? [date] : [] });
+        if (isChama(a) && +a.welfare > 0) { const paid = getS().transactions.some(x => C.active(x) && x.direction === 'out' && x.category === 'Chamas & Groups' && x.subcategory === 'Welfare contributions' && x.date >= f && x.date < t); out.push({ id: 'cw_' + a.id + '_' + k, accountId: a.id, title: 'Welfare · ' + a.name, type: 'Bills', date, amount: +a.welfare, direction: 'out', recur: 'none', reminderDays: 2, paidDates: paid ? [date] : [] }); }
       });
+    });
+    S.accounts.filter(a => isSaveAcc(a) && isChama(a) && a.payoutDate).forEach(a => {
+      const pot = +a.payoutAmount || ((+a.members || 0) * (+a.monthlyTarget || 0)); const [f, t] = C.monthRange(a.payoutDate.slice(0, 7));
+      const got = flows(a, f, t).wd > 0;
+      out.push({ id: 'cp_' + a.id, accountId: a.id, title: 'Merry-go-round payout · ' + a.name, type: 'Savings', date: a.payoutDate, amount: pot, direction: 'in', recur: 'none', reminderDays: 3, paidDates: got ? [a.payoutDate] : [] });
     });
     return out;
   }
