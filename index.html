@@ -124,7 +124,8 @@ a{color:inherit}
 .list{display:flex;flex-direction:column}
 .item{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line);cursor:pointer}
 .item:last-child{border-bottom:0}
-.av{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:12.5px;flex:none;color:#fff}
+.av{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:12.5px;flex:none;color:#fff;position:relative}
+.vb{position:absolute;right:-3px;bottom:-3px;width:17px;height:17px;border-radius:50%;background:#3F7D58;box-shadow:0 0 0 2px var(--bg,#FBF7F0);display:grid;place-items:center}.vb svg{width:10px;height:10px}
 .item .t{font-weight:600;font-size:14px}
 .item .d{font-size:12px;color:var(--muted)}
 .item .a{font-weight:650;text-align:right;white-space:nowrap}
@@ -2524,7 +2525,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     const per = (U._pidx || {})[C.partyKey(t.party)];
     const sub = t.direction === 'transfer' ? `${esc(accName(t.accountId))} → ${esc(accName(t.toAccountId))}` : `${esc(t.subcategory || t.category)}`;
     return `<div class="item" data-act="openTx" data-id="${t.id}">
-      <div class="av" style="background:${color(t.category)}">${esc(initials(t.party))}</div>
+      <div class="av" style="background:${color(t.category)}">${esc(initials(t.party))}${t.verified ? '<span class="vb" title="Verified" aria-label="Verified"><svg viewBox="0 0 12 12" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3l2.3 2.2 4.7-5"/></svg></span>' : ''}</div>
       <div class="grow"><div class="t ell">${esc(t.party || C.TYPE_LABELS[t.type] || 'Transaction')}</div>
         <div class="d ell">${per ? `<span class="chip" style="background:${REL_COLORS[per.relationship] || '#B3A899'};color:#fff">${esc(per.note || per.relationship)}</span> ` : ''}${sub} · ${tm(t.date)}${t.fee ? ' · fee ' + t.fee : ''} ${rv ? '<span class="chip o">Review</span>' : ''}${t.reversed ? ' <span class="chip r">Reversed</span>' : ''}</div></div>
       <div class="a" style="${t.reversed ? 'text-decoration:line-through;opacity:.6' : ''}">${txAmount(t)}<div class="tiny faint">${esc(C.TYPE_LABELS[t.type] || '')}</div></div></div>`;
@@ -2635,6 +2636,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     const f = U.tx; let l = S.transactions.filter(t => !t.deleted);
     if (f.ids) { const set = new Set(f.ids); l = l.filter(t => set.has(t.id)); }
     if (f.seg === 'review') l = l.filter(C.needsReview);
+    else if (f.seg === 'verified') l = l.filter(t => t.verified);
     else if (f.seg === 'in') l = l.filter(t => t.direction === 'in');
     else if (f.seg === 'out') l = l.filter(t => t.direction === 'out');
     else if (f.seg === 'transfer') l = l.filter(t => t.direction === 'transfer');
@@ -2648,7 +2650,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     const l = filteredTx(); const shown = l.slice(0, U.tx.limit);
     let inSum = 0, outSum = 0; l.forEach(t => { if (!C.active(t)) return; if (t.direction === 'in') inSum += t.amount; if (t.direction === 'out') outSum += t.amount + (t.fee || 0); });
     if (U.tx.seg === 'review') return reviewQueueHtml(l);
-    let html = `<div class="row between small muted" style="padding:4px 2px 0"><span>${l.length} transactions</span><span class="num"><span class="pos">+${fmtK(inSum)}</span> · −${fmtK(outSum)}</span></div>`;
+    const nv = l.filter(t => t.verified).length;
+    let html = `<div class="row between small muted" style="padding:4px 2px 0"><span>${l.length} transactions${l.length && U.tx.seg !== 'verified' ? ` · <span style="color:#3F7D58">✓ ${nv} verified</span>` : ''}</span><span class="num"><span class="pos">+${fmtK(inSum)}</span> · −${fmtK(outSum)}</span></div>`;
     let day = '';
     shown.forEach(t => { const d = t.date.slice(0, 10); if (d !== day) { day = d; const dayOut = l.filter(x => x.date.startsWith(d) && x.direction === 'out' && C.active(x)).reduce((a, x) => a + x.amount, 0); html += `<div class="dayhead"><span>${dlong(d)}</span><span class="num">${dayOut ? '−' + fmtK(dayOut) : ''}</span></div>`; } html += txRow(t); });
     if (!l.length) html += '<div class="empty">No transactions match these filters.</div>';
@@ -2675,7 +2678,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
         <select class="in" style="width:auto;flex:1;min-width:120px" data-in="txacc">${accOptions(f.acc, null, 'All accounts')}</select>
         <select class="in" style="width:auto;flex:1;min-width:110px" data-in="txmonth"><option value="">All months</option>${months.map(m => `<option value="${m}" ${f.month === m ? 'selected' : ''}>${dd(m + '-01', { month: 'short', year: 'numeric' })}</option>`).join('')}</select>
       </div>
-      <div class="chips" style="margin-top:10px">${[['all', 'All'], ['review', 'Review' + (rc ? ' (' + rc + ')' : '')], ['out', 'Expenses'], ['in', 'Income'], ['transfer', 'Transfers']].map(([k, l]) => `<button class="${f.seg === k ? 'on' : ''}" data-act="txseg" data-s="${k}">${l}</button>`).join('')}</div>
+      <div class="chips" style="margin-top:10px">${[['all', 'All'], ['review', 'Review' + (rc ? ' (' + rc + ')' : '')], ['verified', 'Verified'], ['out', 'Expenses'], ['in', 'Income'], ['transfer', 'Transfers']].map(([k, l]) => `<button class="${f.seg === k ? 'on' : ''}" data-act="txseg" data-s="${k}">${l}</button>`).join('')}</div>
     </div>
     <div class="card" style="padding:6px 14px"><div class="list" id="txlist">${txListHtml()}</div></div>`;
   }
