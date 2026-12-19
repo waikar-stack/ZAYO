@@ -43,12 +43,19 @@ a{color:inherit}
 .bottomnav{position:fixed;left:0;right:0;bottom:0;background:rgba(255,252,247,.97);backdrop-filter:blur(12px);border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:8px 4px calc(8px + env(safe-area-inset-bottom));z-index:30;border-radius:22px 22px 0 0;box-shadow:0 -6px 24px rgba(60,45,25,.06)}
 .bottomnav button{background:none;border:0;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;color:var(--muted);padding:4px 6px;min-width:58px;cursor:pointer}
 .bottomnav button.on{color:var(--navy);font-weight:600}
+.bottomnav button{position:relative;flex:1;min-width:0}
+.bottomnav .nb{position:absolute;top:0;right:calc(50% - 22px);min-width:15px;height:15px;border-radius:9px;background:var(--caramel);color:#fff;font-size:9.5px;font-weight:700;display:grid;place-items:center;padding:0 3px}
+.subnav{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;margin:-6px 0 16px;border-bottom:1px solid var(--line)}
+.subnav::-webkit-scrollbar{display:none}
+.subnav button{background:none;border:0;border-bottom:2.5px solid transparent;padding:9px 12px;font-size:14px;font-weight:600;color:var(--muted);white-space:nowrap;cursor:pointer}
+.subnav button.on{color:var(--navy);border-bottom-color:var(--navy)}
+.navh{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);opacity:.75;padding:14px 12px 4px}
 .bottomnav button.on svg{stroke-width:2.1}
 .bottomnav svg{width:22px;height:22px}
 .fab{position:fixed;right:18px;bottom:calc(84px + env(safe-area-inset-bottom));width:54px;height:54px;border-radius:18px;border:0;background:var(--navy);color:#F6F0E7;box-shadow:0 10px 24px rgba(31,61,47,.32);display:grid;place-items:center;z-index:31;cursor:pointer}
 .fab svg{width:24px;height:24px}
 @media (min-width:960px){
-  .side{display:flex;flex-direction:column;width:240px;flex:none;background:var(--card);border-right:1px solid var(--line);color:var(--ink);padding:22px 14px;position:sticky;top:0;height:100vh}
+  .side{display:flex;flex-direction:column;width:240px;flex:none;background:var(--card);border-right:1px solid var(--line);color:var(--ink);padding:22px 14px;position:sticky;top:0;height:100vh;overflow-y:auto}
   .side .brand{padding:4px 10px 22px;font-size:19px}
   .side button{display:flex;align-items:center;gap:12px;background:none;border:0;color:var(--muted);padding:10px 12px;border-radius:12px;cursor:pointer;text-align:left;font-size:14.5px}
   .side button svg{width:19px;height:19px}
@@ -235,7 +242,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     'Lifestyle': ['Entertainment', 'Shopping', 'Personal care', 'Subscriptions', 'Fitness'],
     'Savings': ['Emergency fund', 'Short-term savings', 'Long-term savings'],
     'Investments': ['Money market fund', 'Treasury bills', 'Stocks', 'Other investments'],
-    'Transfer': ['Between own accounts', 'Cash withdrawal', 'Cash deposit'],
+    'Transfer': ['Between own accounts', 'Cash withdrawal', 'Cash deposit', 'Loan received', 'Loan given out', 'Loan repaid to me'],
     'Other': ['Uncategorised', 'Balance adjustment']
   };
   const CATEGORY_COLORS = {
@@ -620,6 +627,14 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       t._toSavings = t.direction === 'transfer' && sv(t.toAccountId) && !sv(t.accountId);
       t._fromSavings = t.direction === 'transfer' && sv(t.accountId) && !sv(t.toAccountId);
     });
+    // salary receipt days (one per day, salary of at least a third of the expected amount) — drives the pay cycle
+    if (state.settings) {
+      const exp = +state.settings.expectedSalary || 0;
+      const days = [...new Set(state.transactions.filter(t => isIncome(t) && t.subcategory === 'Salary' && (!exp || t.amount >= exp / 3)).map(t => t.date.slice(0, 10)))].sort();
+      // a salary paid in two parts a few days apart counts once (the first part starts the cycle)
+      const firsts = days.filter((d, i) => i === 0 || diffDays(parseISO(days[i - 1]), parseISO(d)) > 10);
+      Object.defineProperty(state.settings, '_salary', { value: firsts, writable: true, enumerable: false, configurable: true });
+    }
   }
 
   function periodTotals(state, from, to) {
@@ -690,8 +705,10 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     const liabs = (state.liabilities || []).map(l => ({ l, ...liabilityBalance(state, l) }));
     const fuliza = fulizaOutstanding(state);
     const negAcc = bal.accounts.reduce((s, x) => s + Math.max(0, -x.balance), 0);
-    const liabilities = liabs.reduce((s, x) => s + x.balance, 0) + fuliza + negAcc;
-    return { assets: round2(assetsAcc + assetsOther), assetsAcc, assetsOther, liabilities: round2(liabilities), liabs, fuliza, value: round2(assetsAcc + assetsOther - liabilities) };
+    const lt = loanTotals(state);
+    const liabilities = liabs.reduce((s, x) => s + x.balance, 0) + fuliza + negAcc + lt.owe;
+    const assetsAll = assetsAcc + assetsOther + lt.owed;
+    return { assets: round2(assetsAll), assetsAcc, assetsOther, liabilities: round2(liabilities), liabs, fuliza, loansOwe: lt.owe, loansOwed: lt.owed, value: round2(assetsAll - liabilities) };
   }
 
   function netWorthHistory(state, months, today) {
@@ -711,7 +728,9 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
         }
         liab += Math.max(0, bal);
       });
-      return { month: k, value: round2(acc + assetsOther - liab) };
+      let lent = 0;
+      (state.loans || []).filter(l => !l.deleted).forEach(l => { const o = loanOutstandingAt(state, l, end); if (l.direction === 'taken') liab += o; else if (l.status !== 'writtenOff') lent += o; });
+      return { month: k, value: round2(acc + assetsOther + lent - liab) };
     });
   }
 
@@ -733,7 +752,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 
   function eventInstances(state, from, to) {
     const list = [];
-    (state.events || []).forEach(ev => occurrences(ev, from, to).forEach(ds => {
+    (state.events || []).concat(state._extraEvents ? state._extraEvents() : []).forEach(ev => occurrences(ev, from, to).forEach(ds => {
       const paid = isEventPaid(state, ev, ds);
       list.push({ ev, date: ds, amount: ev.amount || 0, paid });
     }));
@@ -752,14 +771,45 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     return hit ? { txId: hit.id, amount: hit.amount } : null;
   }
 
-  function nextPayday(settings, today) {
+  // Pay cycle: by default it starts on the day your salary actually lands (early, late or on time),
+  // not on a fixed calendar day. annotate() puts the salary receipt dates on settings._salary (not saved).
+  function scheduledPayday(settings, today) {
     const day = settings.payday || 25;
     const t0 = startOfDay(today);
     let d = new Date(today.getFullYear(), today.getMonth(), Math.min(day, daysInMonth(today)));
     if (d <= t0) { const n = addMonths(monthStart(today), 1); d = new Date(n.getFullYear(), n.getMonth(), Math.min(day, daysInMonth(n))); }
     return d;
   }
-  function lastPayday(settings, today) { const n = nextPayday(settings, today); const p = addMonths(monthStart(n), -1); return new Date(p.getFullYear(), p.getMonth(), Math.min(settings.payday || 25, daysInMonth(p))); }
+  function scheduledLast(settings, today) { const n = scheduledPayday(settings, today); const p = addMonths(monthStart(n), -1); return new Date(p.getFullYear(), p.getMonth(), Math.min(settings.payday || 25, daysInMonth(p))); }
+  const onDay = (y, m, day) => new Date(y, m, Math.min(day, daysInMonth(new Date(y, m, 1))));
+  /** The most recent salary receipt in the last 40 days, if the cycle follows actual salary. */
+  function actualSalary(settings, today) {
+    if (settings.cycleMode === 'fixed') return null;
+    const t = dateOnly(today), from = dateOnly(addDays(today, -40));
+    const ds = (settings._salary || []).filter(d => d <= t && d >= from);
+    return ds.length ? parseISO(ds[ds.length - 1]) : null;
+  }
+  function lastPayday(settings, today) {
+    const a = actualSalary(settings, today); const sch = scheduledLast(settings, today);
+    if (!a) return sch;
+    // a salary that came in after the scheduled day of this cycle still starts the cycle on the day it landed
+    return startOfDay(a);
+  }
+  function nextPayday(settings, today) {
+    const a = actualSalary(settings, today); const sch = scheduledPayday(settings, today);
+    if (!a) return sch;
+    // which scheduled payday did this salary stand for? (the nearest one) — the next is one month after it
+    const day = settings.payday || 25;
+    const near = [-1, 0, 1].map(k => onDay(a.getFullYear(), a.getMonth() + k, day)).sort((x, y) => Math.abs(x - a) - Math.abs(y - a))[0];
+    const n = onDay(near.getFullYear(), near.getMonth() + 1, day);
+    return n > startOfDay(today) ? n : sch;
+  }
+  /** Start dates of the last n pay cycles, newest last (actual salary dates where known). */
+  function payCycles(settings, today, n) {
+    const out = []; let end = nextPayday(settings, today); let cur = today;
+    for (let i = 0; i < n; i++) { const s = lastPayday(settings, cur); out.unshift([dateOnly(s), dateOnly(end)]); end = s; cur = addDays(s, -1); }
+    return out;
+  }
 
   // ---------- Spending patterns ----------
   const COMMITTED = new Set(['Housing›Rent', 'Financial›Loan repayment', 'Utilities›Internet', 'Utilities›TV', 'Education›School fees', 'Financial›Insurance premium', 'Health›Medical insurance', 'Family›Family support', 'Lifestyle›Fitness', 'Lifestyle›Subscriptions', 'Children›Childcare & nanny']);
@@ -1503,16 +1553,190 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     }).filter(Boolean);
   }
 
+  // ---------- Loans (money you borrowed and money you lent) ----------
+  const LOAN_TYPES_TAKEN = ['Bank loan', 'SACCO loan', 'Mobile / digital loan', 'Chama loan', 'Employer advance', 'Friend or family', 'Hire purchase / credit', 'Other'];
+  const LOAN_TYPES_GIVEN = ['Friend or family', 'Colleague', 'Business', 'Chama member', 'Other'];
+  const LOAN_INTEREST = {
+    none: 'No interest',
+    flatLoan: 'Flat % for the whole loan',
+    flatMonth: 'Flat % per month',
+    reducing: 'Reducing balance % per year',
+    fixed: 'Fixed total to repay'
+  };
+  const LOAN_FREQ = { once: 'One payment', weekly: 'Weekly', biweekly: 'Every 2 weeks', monthly: 'Monthly' };
+  const FREQ_PER_YEAR = { weekly: 52, biweekly: 26, monthly: 12 };
+  const LOAN_GRACE_DAYS = 3; // a repayment this many days after the due date still counts as on time
+
+  function loanDueDates(loan) {
+    const n = loan.frequency === 'once' ? 1 : Math.max(1, Math.round(+loan.count || 1));
+    const first = parseISO(loan.firstDue || loan.startDate);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const d = loan.frequency === 'weekly' ? addDays(first, 7 * i) : loan.frequency === 'biweekly' ? addDays(first, 14 * i) : addMonths(first, i);
+      out.push(dateOnly(d));
+    }
+    return out;
+  }
+
+  /** Repayment schedule and totals for a loan record. Works the same for loans taken and given. */
+  function loanSchedule(loan) {
+    const P = Math.max(0, +loan.principal || 0);
+    const rate = Math.max(0, +loan.rate || 0) / 100;
+    const dates = loanDueDates(loan);
+    const n = dates.length;
+    const start = parseISO(loan.startDate || loan.firstDue);
+    const lastDue = parseISO(dates[n - 1]);
+    const termMonths = Math.max(1 / 30, (lastDue - start) / (86400000 * 30.4375));
+    let total = P, rows = [];
+    const method = loan.interest || 'none';
+    if (method === 'reducing' && rate > 0 && loan.frequency !== 'once') {
+      const i = rate / FREQ_PER_YEAR[loan.frequency];
+      const pay = P * i / (1 - Math.pow(1 + i, -n));
+      let bal = P;
+      rows = dates.map((d, k) => {
+        const int = bal * i; let prin = pay - int;
+        if (k === n - 1) prin = bal;
+        bal = Math.max(0, bal - prin);
+        return { n: k + 1, date: d, amount: round2(prin + int), principal: round2(prin), interest: round2(int) };
+      });
+      total = rows.reduce((s, r) => s + r.amount, 0);
+    } else {
+      if (method === 'reducing' && rate > 0) total = P * (1 + rate * termMonths / 12); // single payment: simple interest for the term
+      else if (method === 'flatLoan') total = P * (1 + rate);
+      else if (method === 'flatMonth') total = P * (1 + rate * Math.max(1, Math.round(termMonths * 10) / 10));
+      else if (method === 'fixed') total = Math.max(P, +loan.totalRepay || P);
+      total = round2(total);
+      const each = Math.floor(total / n * 100) / 100;
+      const intShare = total ? (total - P) / total : 0;
+      rows = dates.map((d, k) => { const amt = k === n - 1 ? round2(total - each * (n - 1)) : each; return { n: k + 1, date: d, amount: amt, principal: round2(amt * (1 - intShare)), interest: round2(amt * intShare) }; });
+    }
+    total = round2(total);
+    const fees = Math.max(0, +loan.fees || 0);
+    return { rows, total, principal: P, interest: round2(total - P), fees, cost: round2(total - P + fees), instalment: rows.length ? rows[0].amount : 0, termMonths };
+  }
+
+  /** Repayments on a loan: manual entries plus linked M-PESA / bank transactions (amount and date taken from the transaction). */
+  function loanPayments(state, loan) {
+    const byId = {}; (state.transactions || []).forEach(t => { byId[t.id] = t; });
+    const out = [];
+    (loan.payments || []).forEach(p => {
+      if (p.txId) { const t = byId[p.txId]; if (!t || !active(t)) return; out.push({ id: p.id, date: t.date.slice(0, 10), amount: t.amount, note: p.note || t.party || '', txId: t.id }); }
+      else out.push({ id: p.id, date: (p.date || '').slice(0, 10), amount: +p.amount || 0, note: p.note || '', txId: null });
+    });
+    return out.sort((a, b) => a.date < b.date ? -1 : 1);
+  }
+
+  /** Where a loan stands today: paid, outstanding, overdue, next due and on-time record. */
+  function loanStatus(state, loan, today) {
+    today = today || new Date();
+    const td = dateOnly(today);
+    const sch = loanSchedule(loan);
+    const pays = loanPayments(state, loan);
+    const paid = round2(pays.reduce((s, p) => s + p.amount, 0));
+    const closed = loan.status === 'closed' || loan.status === 'writtenOff';
+    const outstanding = closed ? 0 : round2(Math.max(0, sch.total - paid));
+    let cumDue = 0, onTime = 0, late = 0, overdueAmt = 0, firstOverdue = null, next = null;
+    const rows = sch.rows.map(r => {
+      const before = cumDue; cumDue = round2(cumDue + r.amount);
+      const covered = round2(Math.min(r.amount, Math.max(0, paid - before)));
+      const graceEnd = dateOnly(addDays(parseISO(r.date), LOAN_GRACE_DAYS));
+      const paidByGrace = pays.filter(p => p.date <= graceEnd).reduce((s, p) => s + p.amount, 0);
+      let st;
+      if (covered >= r.amount - 0.5) st = 'paid';
+      else if (closed) st = loan.status === 'writtenOff' ? 'writtenOff' : 'paid';
+      else if (r.date < td) st = 'overdue';
+      else st = covered > 0 ? 'part' : 'due';
+      if (r.date <= td || st === 'paid') {
+        if (r.date <= td) { if (paidByGrace >= cumDue - 0.5) onTime++; else late++; }
+      }
+      if (st === 'overdue') { overdueAmt += r.amount - covered; if (!firstOverdue) firstOverdue = r.date; }
+      if (!next && (st === 'due' || st === 'part')) next = Object.assign({}, r, { remaining: round2(r.amount - covered) });
+      return Object.assign({}, r, { covered, status: st });
+    });
+    const daysOverdue = firstOverdue ? diffDays(parseISO(firstOverdue), today) : 0;
+    const paidOff = !closed && outstanding <= 0.5 && sch.total > 0;
+    let state_ = loan.status === 'writtenOff' ? 'writtenOff' : (closed || paidOff) ? 'paid' : overdueAmt > 0.5 ? 'overdue' : 'active';
+    return { schedule: sch, rows, payments: pays, paid, outstanding, overdue: round2(overdueAmt), daysOverdue, next, onTime, late, progress: sch.total ? Math.min(1, paid / sch.total) : 0, state: state_, total: sch.total };
+  }
+
+  /** Outstanding balance as at a date (for net worth history). */
+  function loanOutstandingAt(state, loan, end) {
+    if ((loan.startDate || '') >= end) return 0;
+    if ((loan.status === 'closed' || loan.status === 'writtenOff') && (loan.closedDate || '') && loan.closedDate < end) return 0;
+    const sch = loanSchedule(loan);
+    const paid = loanPayments(state, loan).filter(p => p.date < end).reduce((s, p) => s + p.amount, 0);
+    return round2(Math.max(0, sch.total - paid));
+  }
+
+  function loanTotals(state, today) {
+    const list = (state.loans || []).filter(l => !l.deleted).map(l => ({ loan: l, st: loanStatus(state, l, today) }));
+    const sum = (arr, k) => round2(arr.reduce((s, x) => s + x.st[k], 0));
+    const taken = list.filter(x => x.loan.direction === 'taken'), given = list.filter(x => x.loan.direction === 'given');
+    return { list, taken, given, owe: sum(taken, 'outstanding'), owed: round2(given.filter(x => x.loan.status !== 'writtenOff').reduce((s, x) => s + x.st.outstanding, 0)), oweOverdue: sum(taken, 'overdue'), owedOverdue: sum(given, 'overdue') };
+  }
+
+  /** Unpaid instalments between two dates (Date objects), both directions. */
+  function loanInstalments(state, from, to, today) {
+    const out = []; const f = dateOnly(from), t = dateOnly(to);
+    (state.loans || []).filter(l => !l.deleted && !l.needsPlan && l.status !== 'closed' && l.status !== 'writtenOff').forEach(l => {
+      const st = loanStatus(state, l, today);
+      st.rows.forEach(r => { if (r.date >= f && r.date < t) out.push({ loan: l, row: r, remaining: round2(r.amount - r.covered) }); });
+    });
+    return out.sort((a, b) => a.row.date < b.row.date ? -1 : 1);
+  }
+
+  /**
+   * Repayment health (0–100): ZAYO's own estimate of how your borrowing looks to a lender, from the loans you track here.
+   * It is not your CRB credit score — that only comes from a licensed credit reference bureau.
+   */
+  function repaymentHealth(state, today) {
+    today = today || new Date();
+    const lin = (x, good, bad) => Math.max(0, Math.min(100, good > bad ? 100 * (x - bad) / (good - bad) : 100 * (bad - x) / (bad - good)));
+    const lt = loanTotals(state, today);
+    const taken = lt.taken.filter(x => !x.loan.needsPlan);
+    if (!taken.length) return null;
+    const onTime = taken.reduce((s, x) => s + x.st.onTime, 0), late = taken.reduce((s, x) => s + x.st.late, 0);
+    const history = onTime + late ? Math.round(100 * onTime / (onTime + late)) : 80;
+    const worstDays = taken.reduce((m, x) => Math.max(m, x.st.state === 'overdue' ? x.st.daysOverdue : 0), 0);
+    const arrears = worstDays === 0 ? 100 : worstDays <= 7 ? 75 : worstDays <= 30 ? 45 : worstDays <= 90 ? 15 : 0;
+    // monthly loan instalments due vs average monthly income (last 3 full months)
+    const ks = lastMonths(4, today).slice(0, 3);
+    const inc = mean(ks.map(k => { const [f, t] = monthRange(k); return periodTotals(state, f, t).income; }));
+    const active_ = taken.filter(x => x.st.state === 'active' || x.st.state === 'overdue');
+    const monthly = active_.reduce((s, x) => { const sc = x.st.schedule; const per = x.loan.frequency === 'weekly' ? 52 / 12 : x.loan.frequency === 'biweekly' ? 26 / 12 : x.loan.frequency === 'monthly' ? 1 : 1 / Math.max(1, Math.round(sc.termMonths)); return s + sc.instalment * per; }, 0);
+    const dsr = inc ? monthly / inc : (monthly ? 1 : 0);
+    const burden = inc ? Math.round(lin(dsr, 0.2, 0.5)) : 60;
+    const digital = active_.filter(x => x.loan.type === 'Mobile / digital loan').length;
+    const since = dateOnly(addDays(today, -30));
+    const fulizaDays = new Set((state.transactions || []).filter(t => active(t) && t.type === 'fuliza' && t.date >= since).map(t => t.date.slice(0, 10))).size;
+    const mix = Math.round(Math.max(0, 100 - 25 * Math.max(0, digital - 1) - (fulizaDays >= 10 ? 40 : fulizaDays >= 4 ? 20 : 0)));
+    const parts = [
+      { key: 'Paying on time', score: history, weight: 0.4, detail: onTime + late ? onTime + ' of ' + (onTime + late) + ' instalments paid on time' : 'No instalments due yet' },
+      { key: 'Arrears right now', score: arrears, weight: 0.25, detail: worstDays ? 'Oldest unpaid instalment is ' + worstDays + ' days late' : 'Nothing overdue' },
+      { key: 'Repayment burden', score: burden, weight: 0.2, detail: inc ? 'Loan repayments ≈ ' + Math.round(dsr * 100) + '% of monthly income' : 'No income recorded to compare with' },
+      { key: 'Short-term borrowing', score: mix, weight: 0.15, detail: digital + ' mobile loan' + (digital === 1 ? '' : 's') + ' open · Fuliza used on ' + fulizaDays + ' day' + (fulizaDays === 1 ? '' : 's') + ' in 30' }
+    ];
+    const score = Math.round(parts.reduce((s, p) => s + p.score * p.weight, 0));
+    const tips = [];
+    if (worstDays) tips.push(worstDays > 60 ? 'Talk to the lender before the loan reaches 90 days in arrears. Lenders must notify you before listing you with a CRB, and a repayment plan agreed now can keep you off the list.' : 'Clear the overdue instalment first. Late payments are the biggest single drag on any credit score.');
+    if (dsr > 0.35) tips.push('Your loan repayments take a large share of income. Avoid new borrowing until a loan is cleared, and pay off the most expensive one first.');
+    if (digital > 1) tips.push('Several mobile loans at once looks risky to lenders. Close them one at a time and avoid borrowing from one app to repay another.');
+    if (fulizaDays >= 4) tips.push('Frequent Fuliza use is expensive and is reported to the CRBs. Keeping a small M-PESA buffer cuts the daily charges.');
+    if (!tips.length) tips.push('Keep paying on or before each due date. A long record of on-time repayments is what builds a good score.');
+    return { score, label: score >= 75 ? 'Good' : score >= 55 ? 'Fair' : 'At risk', parts, tips, dsr, monthly: round2(monthly), onTime, late, worstDays };
+  }
+
   const api = {
     CATEGORIES, CATEGORY_COLORS, NON_SPEND, ACCOUNT_TYPES, LIQUID_TYPES, DEFAULT_ENVELOPES, ENVELOPE_GROUPS, TYPE_LABELS, REVIEW_THRESHOLD,
     uid, round2, num, fmt, toISO, dateOnly, parseISO, monthKey, addDays, addMonths, daysInMonth, startOfDay, diffDays, monthStart, lastMonths, monthRange, partyKey, mean, median,
     splitMessages, parseSms, categorize, needsReview, prepareImport, applyReversals, matchOwnAccount,
     active, isSpend, isIncome, isSaving, expenseItems, periodTotals, annotate, accountBalance, lastReportedBalance, computeBalances, fulizaOutstanding, liabilityBalance, netWorth, netWorthHistory,
-    occurrences, eventInstances, isEventPaid, nextPayday, lastPayday, avgDailyDiscretionary, upcomingCommitments, safeToSpend, forecast, beforePaydayForecast,
+    occurrences, eventInstances, isEventPaid, nextPayday, lastPayday, payCycles, scheduledPayday, avgDailyDiscretionary, upcomingCommitments, safeToSpend, forecast, beforePaydayForecast,
     allocate, envelopeFor, envelopeStatus, periodBounds, budgetStatus, categoryHistory, suggestBudgets, goalStats,
     detectSubscriptions, detectUnusual, isCommitted, behaviour, emergencyCoverage, healthScore, milestones, summary, recommendations, simulate, ask,
     toCSV, txExportRows, parseCSV,
     normPhone, phoneMatches, matchContact,
+    LOAN_TYPES_TAKEN, LOAN_TYPES_GIVEN, LOAN_INTEREST, LOAN_FREQ, loanSchedule, loanPayments, loanStatus, loanOutstandingAt, loanTotals, loanInstalments, repaymentHealth,
     RELATIONSHIPS, personIndex, personFor, personTxs, personStats, relationshipTotals, suggestPeople,
     MARKET_CATEGORIES, INDICATORS, OPP_TYPES, RETURN_KINDS, DEFAULT_TAX, RISK_NOTES, taxRateFor, investmentReturn, futureValue, investable, matchOpportunities, portfolioStats, latestIndicator, localAnalyst
   };
@@ -2081,6 +2305,9 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     users: I('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0113 0"/><path d="M16 4.5a3.5 3.5 0 010 7M18 14a6 6 0 013.5 6"/>'),
     trend: I('<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>'),
     bell: I('<path d="M6 16V11a6 6 0 0112 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 004 0"/>'), cup: I('<path d="M4 8h13v5a6 6 0 01-6 6h-1a6 6 0 01-6-6z"/><path d="M17 10h1.5a2.5 2.5 0 010 5H17"/>'),
+    bars: I('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
+    shield: I('<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>'),
+    coins: I('<ellipse cx="9" cy="7" rx="6" ry="3"/><path d="M3 7v4c0 1.7 2.7 3 6 3s6-1.3 6-3V7"/><path d="M3 11v4c0 1.7 2.7 3 6 3 1.1 0 2.2-.2 3-.4"/><path d="M15 13.5c3.3 0 6-1.3 6-3v6c0 1.7-2.7 3-6 3s-6-1.3-6-3"/>'),
     down: I('<path d="M12 4v12M7 11l5 5 5-5"/><path d="M4 20h16"/>'), send: I('<path d="M4 12l16-8-6 16-2-7z"/>'), swap: I('<path d="M7 7h13l-3-3M17 17H4l3 3"/>')
   };
   const LOGO = `<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16 28V12"/><path d="M16 17c-5 0-8-3.5-8-8 4.5 0 8 3 8 8z"/><path d="M16 14c0-5 3.5-8.5 8-8.5 0 5-3.5 8.5-8 8.5z"/><path d="M16 22c3.5 0 6-2.2 6-5.6-3.4 0-6 2.3-6 5.6z"/></svg>`;
@@ -2090,9 +2317,20 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     <rect x="22" y="66" width="48" height="14" fill="#C9975A"/><ellipse cx="46" cy="66" rx="24" ry="7" fill="#E3BE8A"/><ellipse cx="46" cy="66" rx="15" ry="4" fill="none" stroke="#B8864B" stroke-width="1.5"/></g>
     <g><rect x="70" y="58" width="30" height="40" rx="6" fill="#1F3D2F"/><rect x="76" y="50" width="18" height="10" rx="3" fill="#2A4D3C"/><path d="M85 88V70M85 76c-3.5 0-5.5-2.5-5.5-5.5 3 0 5.5 2.2 5.5 5.5zM85 74c0-3.4 2.4-5.8 5.4-5.8 0 3.3-2.4 5.8-5.4 5.8z" stroke="#E9D7BD" stroke-width="1.6" fill="none" stroke-linecap="round"/></g>
     <path d="M30 44c10-18 26-22 40-18" stroke="#3F7D58" stroke-width="2.4" fill="none" stroke-linecap="round"/><path d="M44 34c-6-2-10-7-10-12 6 0 11 4 10 12zM58 28c1-6 6-10 12-10-1 6-6 10-12 10z" fill="#3F7D58"/></svg>`;
-  const TAGLINES = { people: 'Family, friends and everyone you pay.', transactions: 'Track. Review. Learn.', distribution: 'Every shilling with a purpose.', calendar: "What's due and what's coming.", goals: 'Save with intention.', budgets: 'Spend with a plan.', accounts: 'Everything you own and owe.', insights: 'Ask. Understand. Improve.', markets: 'News, rates and opportunities.', settings: 'Your data, your rules.' };
-  const NAV = [['overview', 'Overview', ic.home], ['transactions', 'Transactions', ic.list], ['people', 'People', ic.users], ['distribution', 'Distribution', ic.split], ['calendar', 'Calendar', ic.cal], ['goals', 'Goals', ic.target], ['budgets', 'Budgets', ic.gauge], ['accounts', 'Accounts', ic.wallet], ['insights', 'Insights', ic.spark], ['markets', 'Markets', ic.trend], ['settings', 'Settings', ic.cog]];
-  const MOBILE_NAV = ['overview', 'transactions', 'distribution', 'insights'];
+  const TAGLINES = { people: 'Family, friends and everyone you pay.', transactions: 'Track. Review. Learn.', distribution: 'Every shilling with a purpose.', calendar: "What's due and what's coming.", goals: 'Save with intention.', budgets: 'Spend with a plan.', accounts: 'Everything you own and owe.', months: 'Where every month\'s money went.', wealth: 'Savings, investments and insurance.', loans: 'What you owe, what you\'re owed, and your credit.', insights: 'Ask. Understand. Improve.', markets: 'News, rates and opportunities.', settings: 'Your data, your rules.' };
+  const NAV = [['overview', 'Overview', ic.home], ['months', 'Monthly', ic.bars], ['transactions', 'Transactions', ic.list], ['people', 'People', ic.users], ['distribution', 'Distribution', ic.split], ['calendar', 'Calendar', ic.cal], ['goals', 'Goals', ic.target], ['budgets', 'Budgets', ic.gauge], ['accounts', 'Accounts', ic.wallet], ['wealth', 'Savings & cover', ic.shield], ['loans', 'Loans', ic.coins], ['insights', 'Insights', ic.spark], ['markets', 'Markets', ic.trend], ['settings', 'Settings', ic.cog]];
+  const MOBILE_NAV = ['overview', 'months', 'transactions', 'wealth'];
+  // Five sections; each opens on the screen you last used in it. Settings lives behind the gear icon.
+  const GROUPS = [
+    { id: 'home', label: 'Home', icon: ic.home, views: ['overview'] },
+    { id: 'spend', label: 'Spending', icon: ic.list, views: ['months', 'transactions', 'budgets', 'people'] },
+    { id: 'plan', label: 'Plan', icon: ic.cal, views: ['calendar', 'goals', 'distribution'] },
+    { id: 'wealth', label: 'Wealth', icon: ic.wallet, views: ['accounts', 'wealth', 'loans', 'markets'] },
+    { id: 'ask', label: 'Ask', icon: ic.spark, views: ['insights'] }
+  ];
+  const groupOf = (v) => GROUPS.find(g => g.views.includes(v)) || null;
+  const lastIn = {};
+  const navLabel = (k) => (NAV.find(n => n[0] === k) || [k, k])[1];
 
   // ---------- State ----------
   let S = null, store = null, user = null;
@@ -2108,7 +2346,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   const charts = [];
 
   function normalize(s) {
-    const d = { people: [], portfolio: [], investProfile: { objective: 'Grow wealth', horizonYears: 3, risk: 'Medium', liquidity: 'Medium' }, userMarket: { news: [], indicators: {}, opps: [], events: [] }, settings: {}, accounts: [], transactions: [], rules: {}, envelopes: clone(C.DEFAULT_ENVELOPES), templates: [], allocations: [], budgets: [], goals: [], events: [], assets: [], liabilities: [], audit: [] };
+    const d = { people: [], loans: [], creditScores: [], policies: [], portfolio: [], investProfile: { objective: 'Grow wealth', horizonYears: 3, risk: 'Medium', liquidity: 'Medium' }, userMarket: { news: [], indicators: {}, opps: [], events: [] }, settings: {}, accounts: [], transactions: [], rules: {}, envelopes: clone(C.DEFAULT_ENVELOPES), templates: [], allocations: [], budgets: [], goals: [], events: [], assets: [], liabilities: [], audit: [] };
     s = Object.assign(d, s || {});
     // add envelopes introduced in newer versions (e.g. Children) to existing users
     C.DEFAULT_ENVELOPES.forEach((e, i) => { if (!s.envelopes.some(x => x.id === e.id)) s.envelopes.splice(Math.min(i, s.envelopes.length), 0, clone(e)); });
@@ -2162,7 +2400,22 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   const acc = (id) => S.accounts.find(a => a.id === id);
   const accName = (id) => (acc(id) || {}).name || '—';
 
+  /** Loan instalments you owe and insurance premiums count as commitments (safe-to-spend, reminders, forecast). */
+  function extraEvents() {
+    const out = [];
+    if (window.FinLoans) {
+      const evKeys = (S.events || []).map(e => String(e.matchKeyword || '').toUpperCase()).filter(Boolean);
+      window.FinLoans.derivedEvents().filter(e => e.direction === 'out').forEach(e => {
+        const l = (S.loans || []).find(x => x.id === e.loanId); const keys = String((l && (l.matchKeyword || l.name)) || '').toUpperCase().split(',').map(x => x.trim()).filter(Boolean);
+        // skip loans that already have their own repayment event in the calendar
+        if (!keys.some(k => evKeys.some(v => k.includes(v) || v.includes(k)))) out.push(e);
+      });
+    }
+    if (window.FinPlus) window.FinPlus.derivedEvents().filter(e => e.type === 'Insurance').forEach(e => out.push(e));
+    return out;
+  }
   function compute() {
+    if (S && !Object.prototype.hasOwnProperty.call(S, '_extraEvents')) Object.defineProperty(S, '_extraEvents', { value: extraEvents, enumerable: false, configurable: true });
     const today = new Date();
     C.annotate(S);
     const bal = C.computeBalances(S);
@@ -2193,27 +2446,28 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     const title = (NAV.find(n => n[0] === U.view) || NAV[0])[1];
     app.innerHTML = `<div class="shell">
       <nav class="side">${brandHtml()}
-        ${NAV.map(([k, l, i]) => `<button class="${U.view === k ? 'on' : ''}" data-act="nav" data-v="${k}">${i}${l}${k === 'transactions' && reviewCount() ? `<span class="chip o" style="margin-left:auto">${reviewCount()}</span>` : ''}</button>`).join('')}
+        ${GROUPS.map(g => `${g.views.length > 1 ? `<div class="navh">${g.label}</div>` : ''}${g.views.map(k => { const n = NAV.find(x => x[0] === k); return n ? `<button class="${U.view === k ? 'on' : ''}" data-act="nav" data-v="${k}">${n[2]}${n[1]}${k === 'transactions' && reviewCount() ? `<span class="chip o" style="margin-left:auto">${reviewCount()}</span>` : ''}</button>` : ''; }).join('')}`).join('')}
+        <div class="navh"></div><button class="${U.view === 'settings' ? 'on' : ''}" data-act="nav" data-v="settings">${ic.cog}Settings</button>
         <div class="foot"><div id="sync">${syncLabel()}</div>${user && user.email ? `<div class="ell">${esc(user.email)}</div>` : ''}</div></nav>
       <main class="main">
-        <div class="appbar mob">${brandHtml()}<div class="acts"><button data-act="searchNav" aria-label="Search transactions">${ic.search}</button><button data-act="nav" data-v="calendar" aria-label="Reminders">${ic.bell}${dueSoonCount() ? `<span class="dot">${dueSoonCount()}</span>` : ''}</button></div></div>
+        <div class="appbar mob">${brandHtml()}<div class="acts"><button data-act="searchNav" aria-label="Search transactions">${ic.search}</button><button data-act="nav" data-v="settings" aria-label="Settings">${ic.cog}</button><button data-act="nav" data-v="calendar" aria-label="Reminders">${ic.bell}${dueSoonCount() ? `<span class="dot">${dueSoonCount()}</span>` : ''}</button></div></div>
         ${U.view === 'overview' ? '' : `<div class="topbar"><h1>${title}</h1><div class="sub">${TAGLINES[U.view] || ''}</div></div>`}
+        ${(() => { const g = groupOf(U.view); return g && g.views.length > 1 ? `<div class="subnav">${g.views.map(k => `<button class="${U.view === k ? 'on' : ''}" data-act="nav" data-v="${k}">${navLabel(k)}</button>`).join('')}</div>` : ''; })()}
         ${view(X)}
       </main>
-      <div class="bottomnav">${MOBILE_NAV.map(k => { const n = NAV.find(x => x[0] === k); return `<button class="${U.view === k ? 'on' : ''}" data-act="nav" data-v="${k}">${n[2]}${n[1]}</button>`; }).join('')}
-        <button class="${MOBILE_NAV.includes(U.view) ? '' : 'on'}" data-act="moreNav">${ic.more}More</button></div>
+      <div class="bottomnav">${GROUPS.map(g => { const on = groupOf(U.view) === g; const badge = g.id === 'spend' && reviewCount() ? `<span class="nb">${reviewCount()}</span>` : ''; return `<button class="${on ? 'on' : ''}" data-act="navGroup" data-g="${g.id}">${g.icon}${g.label}${badge}</button>`; }).join('')}</div>
       <button class="fab" data-act="quickAdd" aria-label="Add">${ic.plus}</button>
     </div>`;
     (AFTER[U.view] || (() => { }))(X);
     window.scrollTo && document.activeElement === document.body && 0;
   }
-  const dueSoonCount = () => { const t = new Date(); return C.eventInstances(S, t, C.addDays(t, 8)).filter(x => !x.paid && x.ev.direction !== 'in' && C.diffDays(t, C.parseISO(x.date)) <= (x.ev.reminderDays || 2)).length + reviewCount(); };
+  const dueSoonCount = () => { const t = new Date(); return C.eventInstances(S, t, C.addDays(t, 8)).filter(x => !x.paid && x.ev.direction !== 'in' && C.diffDays(t, C.parseISO(x.date)) <= (x.ev.reminderDays || 2)).length + reviewCount() + (window.FinLoans ? window.FinLoans.dueSoon() : 0) + (window.FinPlus ? window.FinPlus.dueSoon() : 0); };
   const reviewCount = () => S.transactions.filter(t => !t.deleted && C.needsReview(t)).length;
   // Navigation history so the phone's back button steps back through screens instead of closing the app.
   const HIST = [];
   function go(v, fromBack) {
     if (!fromBack && v !== U.view) { HIST.push({ v: U.view, y: window.scrollY }); if (HIST.length > 40) HIST.shift(); try { history.pushState({ zayo: v }, ''); } catch (e) { } }
-    U.view = v; closeSheet(); render(); window.scrollTo(0, 0);
+    U.view = v; const g = groupOf(v); if (g) lastIn[g.id] = v; closeSheet(); render(); window.scrollTo(0, 0);
   }
   /** Back: close an open sheet → previous screen → Home. Returns false only on Home (the app then goes to the background). */
   function back() {
@@ -2321,7 +2575,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       ${kpi('Savings rate', P.income ? pct(P.saved / P.income) : '—', fmt(P.saved) + ' saved', 'data-act="kpiTx" data-k="saved"', P.income && P.saved / P.income >= 0.1 ? 'pos' : '')}
       ${kpi('Total savings', fmt(bal.savings + bal.investments), 'savings + investments', 'data-act="nav" data-v="accounts"')}
       ${kpi('Commitments due', fmt(commit30), 'next 30 days · ' + commits30.length + ' items', 'data-act="nav" data-v="calendar"', commit30 > bal.liquid ? 'neg' : '')}
-      ${kpi('Debt outstanding', fmt(nw.liabilities), nw.fuliza ? 'incl. Fuliza ' + fmt(nw.fuliza) : 'loans & credit', 'data-act="nav" data-v="accounts"', nw.liabilities ? 'warn' : '')}
+      ${kpi('Debt outstanding', fmt(nw.liabilities), nw.fuliza ? 'incl. Fuliza ' + fmt(nw.fuliza) : nw.loansOwed ? 'owed to you: ' + fmt(nw.loansOwed) : 'loans & credit', 'data-act="nav" data-v="loans"', nw.liabilities ? 'warn' : '')}
     </div>
     <div class="grid g2" style="margin-bottom:14px">
       <div class="card"><h3>Financial health <small>${hs.label}</small></h3>
@@ -2688,7 +2942,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       <div class="stack"><div class="card"><h3>Financial timeline <small>next 60 days · estimate</small></h3><div class="chart"><canvas id="chTl"></canvas></div><div class="tiny muted">Bars: expected income (green) and scheduled expenses (orange). Line: projected liquid balance after usual day-to-day spending.</div></div>
       <div class="card"><h3>Planned vs actual <small>since ${dd(C.dateOnly(C.addMonths(C.monthStart(today), -1)), { month: 'short' })}</small></h3><table class="t"><thead><tr><th>Event</th><th>Planned</th><th>Actual</th></tr></thead><tbody>${plannedVsActual.map(x => `<tr><td>${esc(x.ev.title)}<div class="tiny muted">${dd(x.date)}</div></td><td class="num">${fmtK(x.amount)}</td><td class="num ${x.paid ? (x.paid.amount > x.amount * 1.02 ? 'neg' : 'pos') : 'warn'}">${x.paid ? (x.paid.amount ? fmtK(x.paid.amount) : 'paid') : 'not found'}</td></tr>`).join('')}</tbody></table></div></div></div>`;
   }
-  const calState = () => Object.assign({}, S, { events: (S.events || []).concat(window.FinMarkets ? window.FinMarkets.derivedEvents() : []) });
+  const calState = () => Object.assign({}, S, { events: (S.events || []).concat(window.FinMarkets ? window.FinMarkets.derivedEvents() : [], window.FinLoans ? window.FinLoans.derivedEvents() : [], window.FinPlus ? window.FinPlus.derivedEvents() : []) });
   function evRow(x, today) {
     const [cls, lab] = x.ev.market ? ['inc', 'Investment event'] : instStatus(x, today);
     return `<div class="item" data-act="openEvent" data-id="${x.ev.id}" data-d="${x.date}"><div class="av" style="background:${cls === 'inc' ? '#3F7D58' : cls === 'pd' ? '#B3A899' : cls === 'late' ? '#B5483D' : '#C27B37'}">${esc(initials(x.ev.type))}</div><div class="grow"><div class="t ell">${esc(x.ev.title)}</div><div class="d">${esc(x.ev.type || '')} · ${esc(lab)}${x.ev.recur && x.ev.recur !== 'none' ? ' · ' + x.ev.recur : ''}</div></div><div class="a num ${x.ev.direction === 'in' ? 'pos' : ''}">${x.ev.direction === 'in' ? '+' : ''}${fmt(x.amount).replace('KES ', '')}</div></div>`;
@@ -2801,11 +3055,13 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
         <div class="tiny muted" style="margin-top:6px">Balances are calculated from opening balance + every recorded transaction. M-PESA SMS balances are shown for comparison only.</div></div>
       <div class="grid g2"><div class="card"><h3>Assets <small><a href="#" data-act="editAsset" data-id="">+ Add</a></small></h3>
         ${bal.accounts.filter(x => x.balance > 0).map(x => `<div class="row between small" style="padding:5px 0"><span>${esc(x.account.name)}</span><span class="num">${fmt(x.balance)}</span></div>`).join('')}
-        ${S.assets.map(a => `<div class="row between small" style="padding:5px 0;cursor:pointer" data-act="editAsset" data-id="${a.id}"><span>${esc(a.name)} <span class="chip">${esc(a.type)}</span></span><span class="num">${fmt(a.value)}</span></div>`).join('')}</div>
+        ${S.assets.map(a => `<div class="row between small" style="padding:5px 0;cursor:pointer" data-act="editAsset" data-id="${a.id}"><span>${esc(a.name)} <span class="chip">${esc(a.type)}</span></span><span class="num">${fmt(a.value)}</span></div>`).join('')}
+        ${nw.loansOwed ? `<div class="row between small" style="padding:5px 0;cursor:pointer" data-act="nav" data-v="loans"><span>Money owed to me <span class="chip">Loans</span></span><span class="num">${fmt(nw.loansOwed)}</span></div>` : ''}</div>
       <div class="card"><h3>Liabilities <small><a href="#" data-act="editLiab" data-id="">+ Add</a></small></h3>
         ${nw.liabs.map(x => `<div style="padding:5px 0;cursor:pointer" data-act="editLiab" data-id="${x.l.id}"><div class="row between small"><span>${esc(x.l.name)}</span><span class="num neg">${fmt(x.balance)}</span></div>${x.l.opening ? barHtml(1 - x.balance / x.l.opening, '') : ''}<div class="tiny muted">${x.ids.length} repayments matched · ${pct(1 - x.balance / (x.l.opening || 1))} repaid</div></div>`).join('')}
         ${nw.fuliza ? `<div class="row between small" style="padding:5px 0"><span>Fuliza M-PESA</span><span class="num neg">${fmt(nw.fuliza)}</span></div>` : ''}
-        ${!nw.liabs.length && !nw.fuliza ? '<div class="empty small">No debts tracked.</div>' : ''}</div></div>
+        ${nw.loansOwe ? `<div class="row between small" style="padding:5px 0;cursor:pointer" data-act="nav" data-v="loans"><span>Loans I owe <span class="chip">Loans</span></span><span class="num neg">${fmt(nw.loansOwe)}</span></div>` : ''}
+        ${!nw.liabs.length && !nw.fuliza && !nw.loansOwe ? '<div class="empty small">No debts tracked. <a href="#" data-act="nav" data-v="loans">Add loans</a></div>' : ''}</div></div>
       <div class="card"><h3>Income sources <small>${today.getFullYear()} · ${fmt(yr.income)}</small></h3>${Object.entries(incomeBySub).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div style="margin-bottom:8px"><div class="row between small"><span>${esc(k)}</span><span class="num">${fmt(v)}</span></div>${barHtml(v / (yr.income || 1))}</div>`).join('') || '<div class="empty small">No income recorded this year.</div>'}</div>`;
   }
   function aAccounts() { const h = U._nwh; chart('chNw', { type: 'line', data: { labels: h.map(x => dd(x.month + '-01', { month: 'short' })), datasets: [{ data: h.map(x => x.value), borderColor: '#E9D7BD', backgroundColor: 'rgba(233,215,189,.12)', fill: true, tension: .3, pointRadius: 2 }] }, options: { scales: { y: { display: false }, x: { ticks: { color: '#C9D6CB' }, grid: { display: false } } } } }); }
@@ -2929,7 +3185,9 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     const st = S.settings; const fb = store.mode === 'firebase';
     return `<div class="grid g2">${catCard()}<div class="card"><h3>Profile & pay</h3><form data-form="settings">
       <label class="f"><span>Your name</span><input class="in" name="name" value="${esc(st.name)}"></label>
-      <div class="frow"><label class="f"><span>Payday (day of month)</span><input class="in" name="payday" type="number" min="1" max="31" value="${st.payday}"></label><label class="f"><span>Expected net salary</span><input class="in" name="expectedSalary" type="number" min="0" value="${st.expectedSalary}"></label></div>
+      <div class="frow"><label class="f"><span>Usual payday (day of month)</span><input class="in" name="payday" type="number" min="1" max="31" value="${st.payday}"></label><label class="f"><span>Expected net salary</span><input class="in" name="expectedSalary" type="number" min="0" value="${st.expectedSalary}"></label></div>
+      <label class="f"><span>Pay cycle starts</span><select class="in" name="cycleMode"><option value="salary" ${st.cycleMode !== 'fixed' ? 'selected' : ''}>When my salary actually arrives (recommended)</option><option value="fixed" ${st.cycleMode === 'fixed' ? 'selected' : ''}>Always on the usual payday</option></select></label>
+      <div class="tiny muted" style="margin:-6px 0 10px">${(() => { const sal = (st._salary || []).slice(-1)[0]; return sal ? 'Last salary received ' + dlong(sal) + '. ' : ''; })()}If salary comes early or late, the new cycle starts the day it lands. Salary means income in Income › Salary.</div>
       <div class="frow"><label class="f"><span>Emergency fund target (months)</span><input class="in" name="emergencyMonths" type="number" min="1" max="24" value="${st.emergencyMonths}"></label><label class="f"><span>Always keep in reserve (KES)</span><input class="in" name="buffer" type="number" min="0" value="${st.buffer}"></label></div>
       <div class="frow"><label class="check"><input type="checkbox" name="autoAllocate" ${st.autoAllocate ? 'checked' : ''}> Auto-distribute income</label><label class="f"><span>Only incomes above (KES)</span><input class="in" name="allocMin" type="number" min="0" value="${st.allocMin}"></label></div>
       <div class="sep"></div><div class="small" style="font-weight:600;margin-bottom:6px">Investment tax rates (used by Markets)</div>
@@ -2969,8 +3227,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       <div class="tiny muted" style="margin-top:14px">ZAYO never asks for your M-PESA PIN or bank passwords.</div></div></div>`;
   }
 
-  const VIEWS = { overview: vOverview, transactions: vTransactions, people: vPeople, distribution: vDistribution, calendar: vCalendar, goals: vGoals, budgets: vBudgets, accounts: vAccounts, insights: vInsights, markets: (X) => window.FinMarkets.view(X), settings: vSettings };
-  const AFTER = { overview: aOverview, calendar: aCalendar, accounts: aAccounts, insights: aInsights, markets: () => window.FinMarkets.after() };
+  const VIEWS = { overview: vOverview, transactions: vTransactions, people: vPeople, distribution: vDistribution, calendar: vCalendar, goals: vGoals, budgets: vBudgets, accounts: vAccounts, insights: vInsights, markets: (X) => window.FinMarkets.view(X), loans: (X) => window.FinLoans.view(X), months: (X) => window.FinPlus.vMonthly(X), wealth: (X) => window.FinPlus.vWealth(X), settings: vSettings };
+  const AFTER = { overview: aOverview, calendar: aCalendar, accounts: aAccounts, insights: aInsights, markets: () => window.FinMarkets.after(), loans: () => window.FinLoans.after(), months: () => window.FinPlus.aMonthly() };
 
   // ---------- Downloads ----------
   // Inside the Claude artifact viewer, files are saved through its downloads capability; elsewhere a normal browser download.
@@ -3007,6 +3265,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       applyCustomCats(S); audit('Category removed', c); persist(changed); closeSheet(); render(); toast('Removed ' + c);
     },
     nav: (el) => go(el.dataset.v),
+    navGroup: (el) => { const g = GROUPS.find(x => x.id === el.dataset.g); const v = groupOf(U.view) === g ? g.views[0] : (lastIn[g.id] || g.views[0]); go(v); },
     moreNav: () => sheet('More', `<div class="list">${NAV.filter(n => !MOBILE_NAV.includes(n[0])).map(([k, l, i]) => `<div class="item" data-act="nav" data-v="${k}"><div class="av" style="background:#1F3D2F">${i.replace('<svg', '<svg width="18" height="18"')}</div><div class="grow t">${l}</div><span class="muted">›</span></div>`).join('')}</div>`),
     quickAdd: () => sheet('Add', `<div class="list">${[['addTxKind', 'out', 'Expense', 'Cash or card spending'], ['addTxKind', 'in', 'Income', 'Salary, business, freelance…'], ['addTxKind', 'transfer', 'Transfer', 'Between your own accounts'], ['importSms', '', 'Import M-PESA SMS', 'Paste messages from your phone'], ['addEvent', '', 'Calendar event', 'Bill, school fees, birthday…'], ['editGoal', '', 'Goal', 'Something to save for']].map(([a, k, t, d]) => `<div class="item" data-act="${a}" data-k="${k}" data-id=""><div class="av" style="background:#1F3D2F">${ic.plus.replace('<svg', '<svg width="18" height="18"')}</div><div class="grow"><div class="t">${t}</div><div class="d">${d}</div></div></div>`).join('')}</div>`),
     closeSheet: () => closeSheet(),
@@ -3064,7 +3323,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     calSel: (el) => { U.cal.sel = el.dataset.d; const d = C.parseISO(el.dataset.d); if (d.getMonth() !== U.cal.m) { U.cal.m = d.getMonth(); U.cal.y = d.getFullYear(); } render(); },
     calMode: (el) => { U.cal.mode = el.dataset.m; render(); },
     addEvent: (el) => eventSheet(null, el.dataset.d || U.cal.sel),
-    openEvent: (el) => { if (el.dataset.id.startsWith('mk_')) { const e = window.FinMarkets.derivedEvents().find(x => x.id === el.dataset.id); if (!e) return; return sheet(e.title, `<div class="small muted">${esc(e.type)} · ${dlong(e.date)}${e.amount ? ' · ' + fmt(e.amount) : ''}</div>${e.sourceUrl && /^https:/.test(e.sourceUrl) ? `<p class="small">Source: <a href="${esc(e.sourceUrl)}" target="_blank" rel="noopener noreferrer">${esc(e.sourceUrl)}</a></p>` : ''}<p class="small">Investment events come from Markets (your holdings, saved opportunities and the data service). They are shown for planning and are not counted in safe-to-spend.</p><button class="btn" data-act="nav" data-v="markets">Open Markets</button>`); } eventSheet(S.events.find(e => e.id === el.dataset.id), el.dataset.d); },
+    openEvent: (el) => { if (/^(po|sv)_/.test(el.dataset.id) && window.FinPlus && window.FinPlus.openEvent(el.dataset.id)) return; if (el.dataset.id.startsWith('ln_') && window.FinLoans) { const e = window.FinLoans.derivedEvents().find(x => x.id === el.dataset.id); if (e) return window.FinLoans.open(e.loanId); } if (el.dataset.id.startsWith('mk_')) { const e = window.FinMarkets.derivedEvents().find(x => x.id === el.dataset.id); if (!e) return; return sheet(e.title, `<div class="small muted">${esc(e.type)} · ${dlong(e.date)}${e.amount ? ' · ' + fmt(e.amount) : ''}</div>${e.sourceUrl && /^https:/.test(e.sourceUrl) ? `<p class="small">Source: <a href="${esc(e.sourceUrl)}" target="_blank" rel="noopener noreferrer">${esc(e.sourceUrl)}</a></p>` : ''}<p class="small">Investment events come from Markets (your holdings, saved opportunities and the data service). They are shown for planning and are not counted in safe-to-spend.</p><button class="btn" data-act="nav" data-v="markets">Open Markets</button>`); } eventSheet(S.events.find(e => e.id === el.dataset.id), el.dataset.d); },
     togglePaid: (el) => { const e = S.events.find(x => x.id === el.dataset.id); e.paidDates = e.paidDates || []; const d = el.dataset.d; e.paidDates = e.paidDates.includes(d) ? e.paidDates.filter(x => x !== d) : [...e.paidDates, d]; audit('Event ' + (e.paidDates.includes(d) ? 'marked paid' : 'marked unpaid'), e.title + ' ' + d); persist([]); closeSheet(); render(); },
     delEvent: (el) => { if (!confirmInline(el, 'Tap again to delete')) return; const e = S.events.find(x => x.id === el.dataset.id); S.events = S.events.filter(x => x.id !== e.id); audit('Event deleted', e.title); persist([]); closeSheet(); render(); },
     dayTx: (el) => viewTx(S.transactions.filter(t => t.date.startsWith(el.dataset.d)).map(t => t.id), dlong(el.dataset.d)),
@@ -3236,7 +3495,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     saveAsset: (fd, form) => { const id = form.dataset.id; const a = id ? S.assets.find(x => x.id === id) : { id: C.uid() }; Object.assign(a, { name: fd.get('name'), type: fd.get('type'), value: +fd.get('value') }); if (!id) S.assets.push(a); audit('Asset saved', a.name + ' ' + fmt(a.value)); persist([]); closeSheet(); render(); },
     saveLiab: (fd, form) => { const id = form.dataset.id; const l = id ? S.liabilities.find(x => x.id === id) : { id: C.uid() }; Object.assign(l, { name: fd.get('name'), type: fd.get('type'), opening: +fd.get('opening'), openingDate: fd.get('openingDate'), matchKeyword: fd.get('matchKeyword').trim(), principalShare: Math.min(100, Math.max(0, +fd.get('principalShare'))) / 100 }); if (!id) S.liabilities.push(l); audit('Liability saved', l.name); persist([]); closeSheet(); render(); },
     ask: (fd, form) => { ask(fd.get('q')); form.reset(); },
-    settings: (fd) => { const s = S.settings; Object.assign(s, { name: fd.get('name'), payday: Math.min(31, Math.max(1, +fd.get('payday') || 25)), expectedSalary: +fd.get('expectedSalary') || 0, emergencyMonths: +fd.get('emergencyMonths') || 3, buffer: +fd.get('buffer') || 0, autoAllocate: fd.get('autoAllocate') === 'on', allocMin: +fd.get('allocMin') || 0, tax: { interestWHT: +fd.get('interestWHT'), dividendWHT: +fd.get('dividendWHT'), ifbExempt: fd.get('ifbExempt') === 'on' } }); audit('Settings updated'); persist([]); render(); toast('Settings saved'); },
+    settings: (fd) => { const s = S.settings; Object.assign(s, { cycleMode: fd.get('cycleMode') || 'salary', name: fd.get('name'), payday: Math.min(31, Math.max(1, +fd.get('payday') || 25)), expectedSalary: +fd.get('expectedSalary') || 0, emergencyMonths: +fd.get('emergencyMonths') || 3, buffer: +fd.get('buffer') || 0, autoAllocate: fd.get('autoAllocate') === 'on', allocMin: +fd.get('allocMin') || 0, tax: { interestWHT: +fd.get('interestWHT'), dividendWHT: +fd.get('dividendWHT'), ifbExempt: fd.get('ifbExempt') === 'on' } }); audit('Settings updated'); persist([]); render(); toast('Settings saved'); },
     wipe: async (fd) => { if (fd.get('confirm') !== 'DELETE') return toast('Type DELETE to confirm'); await store.wipe(S); S = null; closeSheet(); vWelcome(); },
     noop: () => { }
   };
@@ -3256,7 +3515,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     restore: (el) => { const f = el.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => { try { const d = JSON.parse(r.result); if (!d.transactions || !d.accounts) throw new Error('Not a ZAYO backup'); const old = S.transactions.map(t => t.id); S = normalize(d); old.forEach(id => removed.add(id)); audit('Backup restored', f.name + ' · ' + S.transactions.length + ' transactions'); persist('all'); render(); toast('Backup restored'); } catch (e) { toast('Restore failed: ' + e.message); } }; r.readAsText(f); }
   };
 
-  window.FinUI = { previewSms, importPhoneMessages, importSmsSheet, esc, fmt, fmtK, pct, dd, dlong, ic, alertBox, barHtml, sheet, closeSheet, toast, chart, audit, persist, render, compute, getS: () => S, getStore: () => store, uid: C.uid };
+  window.FinUI = { previewSms, importPhoneMessages, importSmsSheet, esc, fmt, fmtK, pct, dd, dlong, ic, alertBox, barHtml, sheet, closeSheet, toast, chart, audit, persist, render, compute, go, confirmInline, getS: () => S, getStore: () => store, uid: C.uid };
   // ---------- Event wiring ----------
   document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-act]'); if (!el) return;
@@ -3279,6 +3538,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   async function boot() {
     if (window.FinNative) Object.assign(A, window.FinNative.A);
     if (window.FinMarkets) { Object.assign(A, window.FinMarkets.A); Object.assign(F, window.FinMarkets.F); Object.assign(IN, window.FinMarkets.IN); }
+    if (window.FinPlus) { Object.assign(A, window.FinPlus.A); Object.assign(F, window.FinPlus.F); }
+    if (window.FinLoans) { Object.assign(A, window.FinLoans.A); Object.assign(F, window.FinLoans.F); Object.assign(IN, window.FinLoans.IN); }
     getDl();
     store = window.FinStore.pick();
     app.innerHTML = '<div class="login"><div style="color:#C9D6CB">Loading ZAYO…</div></div>';
@@ -3857,6 +4118,719 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   window.FinNative = { native, settingsCard, A, afterBoot, contactFor };
 })();
 
+</script>
+<script>
+/* ZAYO — Loans: money you borrowed, money you lent, repayments and credit score. Loaded after the main app via window.FinUI. */
+(function () {
+  'use strict';
+  const C = window.FinCore, X = window.FinUI;
+  const { esc, fmt, pct, dd, dlong, ic, alertBox, barHtml, sheet, closeSheet, toast, chart, audit, persist, render, getS, uid } = X;
+  const U = { tab: 'overview' };
+  const todayD = () => new Date();
+  const td = () => C.dateOnly(new Date());
+  const loans = () => { const S = getS(); S.loans = S.loans || []; return S.loans; };
+  const scores = () => { const S = getS(); S.creditScores = S.creditScores || []; return S.creditScores; };
+  const byId = (id) => loans().find(l => l.id === id);
+  const initials = (s) => String(s || '?').replace(/[^A-Za-z0-9 ]/g, '').split(' ').filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '•';
+  const BUREAUS = ['Metropol', 'TransUnion', 'Creditinfo', 'Other'];
+  const isTaken = (l) => l.direction === 'taken';
+  const who = (l) => l.name || 'Loan';
+
+  function stateChip(st, l) {
+    if (l && l.needsPlan && (st.state === 'active' || st.state === 'overdue')) return '<span class="chip o">Add repayment plan</span>';
+    if (st.state === 'paid') return '<span class="chip g">Paid off</span>';
+    if (st.state === 'writtenOff') return '<span class="chip">Written off</span>';
+    if (st.state === 'overdue') return `<span class="chip r">${st.daysOverdue} day${st.daysOverdue === 1 ? '' : 's'} overdue</span>`;
+    if (st.next && C.diffDays(todayD(), C.parseISO(st.next.date)) <= 7) return '<span class="chip o">Due soon</span>';
+    return '<span class="chip g">On track</span>';
+  }
+  function rowStatus(r, l) {
+    if (r.status === 'paid') return '<span class="chip g">Paid</span>';
+    if (r.status === 'writtenOff') return '<span class="chip">Written off</span>';
+    if (r.status === 'overdue') return `<span class="chip r">Overdue${r.covered ? ' · ' + fmt(r.amount - r.covered) + ' left' : ''}</span>`;
+    if (r.status === 'part') return `<span class="chip o">${fmt(r.amount - r.covered)} left</span>`;
+    return '<span class="chip">Due</span>';
+  }
+
+  // ---------------- Views ----------------
+  function view(Xc) {
+    const tabs = [['overview', 'Overview'], ['taken', 'I owe'], ['given', 'Owed to me'], ['credit', 'Credit score']];
+    const body = { overview: vOverview, taken: (x) => vList(x, 'taken'), given: (x) => vList(x, 'given'), credit: vCredit }[U.tab](Xc);
+    return `<div class="chips" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="${U.tab === k ? 'on' : ''}" data-act="lnTab" data-t="${k}">${l}</button>`).join('')}</div>${body}`;
+  }
+
+  function loanItem(x) {
+    const l = x.loan, st = x.st;
+    const sub = st.state === 'paid' ? 'Repaid ' + fmt(st.paid) : st.state === 'writtenOff' ? 'Written off · ' + fmt(st.paid) + ' recovered' : st.next ? 'Next: ' + fmt(st.next.remaining) + ' on ' + dd(st.next.date) : st.overdue ? fmt(st.overdue) + ' overdue' : '';
+    return `<div class="item" data-act="lnOpen" data-id="${l.id}"><div class="av" style="background:${isTaken(l) ? '#B5483D' : '#3F7D58'}">${esc(initials(who(l)))}</div>
+      <div class="grow"><div class="t ell">${esc(who(l))} <span class="chip">${esc(l.type || '')}</span></div><div class="d">${esc(sub)}</div><div style="margin-top:6px">${barHtml(st.progress, st.state === 'overdue' ? 'r' : '')}</div></div>
+      <div class="a"><div class="num ${isTaken(l) && st.outstanding ? 'neg' : ''}">${fmt(st.outstanding)}</div><div style="margin-top:4px">${stateChip(st, l)}</div></div></div>`;
+  }
+
+  function vOverview(Xc) {
+    const T = todayD(); const lt = C.loanTotals(getS(), T);
+    const due30 = C.loanInstalments(getS(), C.addDays(T, -3650), C.addDays(T, 30), T).filter(x => x.remaining > 0.5 && (x.row.status === 'overdue' || x.row.date >= td()));
+    const out30 = due30.filter(x => isTaken(x.loan) && x.row.status !== 'overdue').reduce((s, x) => s + x.remaining, 0);
+    const in30 = due30.filter(x => !isTaken(x.loan) && x.row.status !== 'overdue').reduce((s, x) => s + x.remaining, 0);
+    const kpi = (l, v, s, act, cls) => `<div class="kpi" ${act || ''}><div class="l">${l}</div><div class="v num ${cls || ''}">${v}</div><div class="s">${s || ''}</div></div>`;
+    const rh = C.repaymentHealth(getS(), T);
+    const liabs = (getS().liabilities || []);
+    const nOpen = (arr) => arr.filter(x => x.st.state === 'active' || x.st.state === 'overdue').length;
+    return `<div class="kpis">
+        ${kpi('I owe', fmt(lt.owe), nOpen(lt.taken) + ' open loan' + (nOpen(lt.taken) === 1 ? '' : 's'), 'data-act="lnTab" data-t="taken"', lt.owe ? 'neg' : '')}
+        ${kpi('Owed to me', fmt(lt.owed), nOpen(lt.given) + ' open loan' + (nOpen(lt.given) === 1 ? '' : 's'), 'data-act="lnTab" data-t="given"', lt.owed ? 'pos' : '')}
+        ${kpi('To repay · 30 days', fmt(out30), lt.oweOverdue ? '+ ' + fmt(lt.oweOverdue) + ' overdue' : 'nothing overdue', '', lt.oweOverdue ? 'neg' : '')}
+        ${kpi('Repayment health', rh ? rh.score + '<span class="small muted"> /100</span>' : '—', rh ? rh.label : 'no loans taken', 'data-act="lnTab" data-t="credit"', rh ? (rh.score >= 75 ? 'pos' : rh.score >= 55 ? '' : 'neg') : '')}
+      </div>
+      <div class="btns" style="margin-bottom:14px"><button class="btn p" data-act="lnNew" data-dir="taken">${ic.down}Loan I took</button><button class="btn" data-act="lnNew" data-dir="given">${ic.send}Loan I gave</button></div>
+      ${lt.owedOverdue ? alertBox('o', `<b>${fmt(lt.owedOverdue)}</b> owed to you is overdue. Open the loan to send a polite reminder.`) : ''}
+      ${liabs.length ? alertBox('i', `You have ${liabs.length} debt${liabs.length === 1 ? '' : 's'} under Accounts › Liabilities (${liabs.map(l => esc(l.name)).join(', ')}). Move ${liabs.length === 1 ? 'it' : 'them'} here to get a repayment schedule and reminders. <a href="#" data-act="lnMigrate">Move to Loans</a>`) : ''}
+      <div class="grid g2">
+        <div class="card"><h3>Coming up <small>next 30 days + overdue</small></h3>
+          ${due30.length ? due30.slice(0, 12).map(x => `<div class="item" data-act="lnOpen" data-id="${x.loan.id}"><div class="av" style="background:${x.row.status === 'overdue' ? '#B5483D' : isTaken(x.loan) ? '#C27B37' : '#3F7D58'}">${esc(initials(who(x.loan)))}</div>
+            <div class="grow"><div class="t ell">${isTaken(x.loan) ? 'Repay ' : ''}${esc(who(x.loan))}${isTaken(x.loan) ? '' : ' repays you'}</div><div class="d">${dlong(x.row.date)} · instalment ${x.row.n} of ${x.loan.frequency === 'once' ? 1 : x.loan.count}</div></div>
+            <div class="a"><div class="num ${isTaken(x.loan) ? '' : 'pos'}">${fmt(x.remaining)}</div>${x.row.status === 'overdue' ? '<span class="chip r">Overdue</span>' : ''}</div></div>`).join('') : '<div class="empty small">No repayments due in the next 30 days.</div>'}
+          ${in30 ? `<div class="tiny muted" style="margin-top:6px">Expected back from people you lent to: <b>${fmt(in30)}</b></div>` : ''}</div>
+        <div class="card"><h3>All loans <small>${lt.list.length}</small></h3>
+          ${lt.list.length ? lt.list.slice().sort((a, b) => (a.st.state === 'paid' || a.st.state === 'writtenOff') - (b.st.state === 'paid' || b.st.state === 'writtenOff') || b.st.outstanding - a.st.outstanding).map(loanItem).join('')
+            : `<div class="empty small">No loans yet. Add a loan you took (bank, SACCO, Tala, chama, a friend) or money you lent to someone.</div>`}</div>
+      </div>
+      <div class="tiny muted" style="margin:14px 2px">Loans you owe count as liabilities and money owed to you counts as an asset in your net worth. Repayments you link from M-PESA are categorised for you so a loan you receive is not counted as income.</div>`;
+  }
+
+  function vList(Xc, dir) {
+    const lt = C.loanTotals(getS(), todayD());
+    const arr = (dir === 'taken' ? lt.taken : lt.given);
+    const open = arr.filter(x => x.st.state === 'active' || x.st.state === 'overdue'), done = arr.filter(x => !(x.st.state === 'active' || x.st.state === 'overdue'));
+    const tot = dir === 'taken' ? lt.owe : lt.owed;
+    const totalCost = open.reduce((s, x) => s + x.st.schedule.cost, 0);
+    return `<div class="hero"><div class="l">${dir === 'taken' ? 'Total I owe' : 'Total owed to me'}</div><div class="big num">${fmt(tot)}</div>
+        <div class="row"><div class="pill"><span>${dir === 'taken' ? 'Overdue' : 'Overdue to me'}</span><b class="num">${fmt(dir === 'taken' ? lt.oweOverdue : lt.owedOverdue)}</b></div><div class="pill"><span>${dir === 'taken' ? 'Interest & fees (open loans)' : 'Interest you earn'}</span><b class="num">${fmt(totalCost)}</b></div></div></div>
+      <div class="btns" style="margin-bottom:12px"><button class="btn p" data-act="lnNew" data-dir="${dir}">${ic.plus}${dir === 'taken' ? 'Add a loan I took' : 'Add a loan I gave'}</button></div>
+      <div class="card"><h3>Open <small>${open.length}</small></h3>${open.map(loanItem).join('') || '<div class="empty small">Nothing open.</div>'}</div>
+      ${done.length ? `<div class="card"><h3>Closed <small>${done.length}</small></h3>${done.map(loanItem).join('')}</div>` : ''}
+      ${dir === 'taken' && open.length > 1 ? `<div class="card"><h3>Which to pay off first</h3><div class="small">Extra money goes furthest on the loan with the highest cost. Ranked by interest and fees as a share of the amount borrowed:</div>
+        <table class="t" style="margin-top:8px"><tbody>${open.slice().sort((a, b) => b.st.schedule.cost / (b.st.schedule.principal || 1) - a.st.schedule.cost / (a.st.schedule.principal || 1)).map((x, i) => `<tr><td>${i + 1}. ${esc(who(x.loan))}</td><td class="num">${pct(x.st.schedule.cost / (x.st.schedule.principal || 1))} cost</td><td class="num">${fmt(x.st.outstanding)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+  }
+
+  function vCredit() {
+    const T = todayD(); const rh = C.repaymentHealth(getS(), T);
+    const sc = scores().slice().sort((a, b) => a.date < b.date ? -1 : 1);
+    const latest = {}; sc.forEach(x => { latest[x.bureau] = x; });
+    const ring = (v) => { const r = 42, c = 2 * Math.PI * r; const col = v >= 75 ? '#3F7D58' : v >= 55 ? '#C27B37' : '#B5483D'; return `<div class="ring"><svg width="96" height="96"><circle cx="48" cy="48" r="${r}" stroke="#EFE6D9" stroke-width="9" fill="none"/><circle cx="48" cy="48" r="${r}" stroke="${col}" stroke-width="9" fill="none" stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - v / 100)}"/></svg><div class="c"><div><b>${v}</b><span>/ 100</span></div></div></div>`; };
+    return `<div class="grid g2">
+      <div class="card"><h3>Repayment health <small>ZAYO estimate</small></h3>
+        ${rh ? `<div class="row" style="gap:16px;align-items:flex-start">${ring(rh.score)}<div class="grow">${rh.parts.map(p => `<div style="margin-bottom:6px"><div class="row between tiny"><span>${p.key}</span><span class="muted">${p.score}</span></div>${barHtml(p.score / 100, p.score >= 75 ? '' : p.score >= 50 ? 'o' : 'r')}<div class="tiny muted">${esc(p.detail)}</div></div>`).join('')}</div></div>
+          <div style="margin-top:10px">${rh.tips.map(t => alertBox(rh.score >= 75 ? 'g' : 'i', esc(t))).join('')}</div>`
+          : '<div class="empty small">Add the loans you have taken to see how your repayment record looks.</div>'}
+        <div class="tiny muted" style="margin-top:8px">Worked out from the loans you track in ZAYO: paying on time, arrears, how much of your income goes to repayments and how much short-term borrowing you use. It is a guide, not your official credit score.</div></div>
+      <div class="card"><h3>CRB credit score <small><a href="#" data-act="lnScore" data-id="">+ Record score</a></small></h3>
+        ${Object.keys(latest).length ? `<div class="kpis" style="margin-bottom:10px">${Object.values(latest).map(x => { const prev = sc.filter(y => y.bureau === x.bureau && y.date < x.date).pop(); const ch = prev ? x.score - prev.score : 0; return `<div class="kpi"><div class="l">${esc(x.bureau)}</div><div class="v num">${esc(x.score)}${x.max ? '<span class="small muted"> / ' + esc(x.max) + '</span>' : ''}</div><div class="s">${dd(x.date, { day: 'numeric', month: 'short', year: 'numeric' })}${ch ? ` · <span class="${ch > 0 ? 'pos' : 'neg'}">${ch > 0 ? '▲' : '▼'} ${Math.abs(ch)}</span>` : ''}</div></div>`; }).join('')}</div>
+          ${sc.length > 1 ? '<div class="chart sm" style="height:150px"><canvas id="chCrb"></canvas></div>' : ''}
+          <div class="list" style="margin-top:6px">${sc.slice().reverse().map(x => `<div class="item" data-act="lnScore" data-id="${x.id}"><div class="grow"><div class="t">${esc(x.bureau)} · ${esc(x.score)}</div><div class="d">${dlong(x.date)}${x.note ? ' · ' + esc(x.note) : ''}</div></div></div>`).join('')}</div>`
+          : '<div class="empty small">No score recorded yet.</div>'}
+        <div class="small" style="margin-top:10px">Your official score comes from Kenya's licensed credit reference bureaus: <b>Metropol</b>, <b>TransUnion</b> and <b>Creditinfo</b>. You can get a free credit report from each of them once a year through their app, website or USSD. Check it here every few months to see whether on-time repayments are moving it.</div>
+        <div class="tiny muted" style="margin-top:6px">Each bureau uses its own scale, so compare a bureau with itself over time rather than with the others. If your report shows a loan you don't recognise or one you've already cleared, raise a dispute with that bureau.</div></div>
+    </div>`;
+  }
+
+  function after() {
+    if (U.tab !== 'credit') return;
+    const sc = scores().slice().sort((a, b) => a.date < b.date ? -1 : 1); if (sc.length < 2) return;
+    const bs = [...new Set(sc.map(x => x.bureau))]; const cols = ['#1F3D2F', '#C27B37', '#3F7D58', '#8C6A4F'];
+    const labels = [...new Set(sc.map(x => x.date))];
+    chart('chCrb', { type: 'line', data: { labels: labels.map(d => dd(d, { month: 'short', year: '2-digit' })), datasets: bs.map((b, i) => ({ label: b, data: labels.map(d => { const x = sc.find(y => y.bureau === b && y.date === d); return x ? +x.score : null; }), spanGaps: true, borderColor: cols[i % 4], backgroundColor: cols[i % 4], tension: .3, pointRadius: 3 })) },
+      options: { plugins: { legend: { display: bs.length > 1 }, tooltip: { callbacks: { label: (c) => c.dataset.label + ': ' + c.parsed.y } } }, scales: { y: { grid: { color: '#EFE6D9' } }, x: { grid: { display: false } } } } });
+  }
+
+  // ---------------- Loan detail ----------------
+  function detail(id) {
+    const l = byId(id); if (!l) return closeSheet();
+    const S = getS(); const st = C.loanStatus(S, l, todayD()); const sc = st.schedule; const tk = isTaken(l);
+    const person = l.personId ? (S.people || []).find(p => p.id === l.personId) : null;
+    const open = st.state === 'active' || st.state === 'overdue';
+    sheet(who(l), `<div class="row between" style="margin-bottom:8px"><div class="small muted">${tk ? 'Borrowed from' : 'Lent to'} ${esc(who(l))}${person ? ' · ' + esc(person.relationship) : ''} · ${esc(l.type || '')}</div>${stateChip(st, l)}</div>
+      ${l.needsPlan ? alertBox('i', 'This debt was moved from Accounts. Tap <b>Edit</b> to add its interest and repayment plan so ZAYO can show due dates and reminders.') : ''}
+      <div class="kpis" style="margin-bottom:10px">
+        <div class="kpi"><div class="l">${tk ? 'Still to repay' : 'Still owed to you'}</div><div class="v num ${tk && st.outstanding ? 'neg' : ''}">${fmt(st.outstanding)}</div><div class="s">of ${fmt(sc.total)}</div></div>
+        <div class="kpi"><div class="l">${tk ? 'Repaid so far' : 'Received so far'}</div><div class="v num">${fmt(st.paid)}</div><div class="s">${pct(st.progress)} · ${st.payments.length} payment${st.payments.length === 1 ? '' : 's'}</div></div>
+        <div class="kpi"><div class="l">Next instalment</div><div class="v num">${st.next ? fmt(st.next.remaining) : '—'}</div><div class="s">${st.next ? dlong(st.next.date) : open ? 'all instalments due' : 'none'}</div></div>
+        <div class="kpi"><div class="l">${tk ? 'Cost of the loan' : 'Interest earned'}</div><div class="v num">${fmt(tk ? sc.cost : sc.interest)}</div><div class="s">${sc.principal ? pct((tk ? sc.cost : sc.interest) / sc.principal) + ' of ' + fmt(sc.principal) : ''}</div></div>
+      </div>
+      ${barHtml(st.progress, st.state === 'overdue' ? 'r' : '')}
+      ${st.overdue > 0.5 ? alertBox('r', `<b>${fmt(st.overdue)}</b> is overdue (${st.daysOverdue} day${st.daysOverdue === 1 ? '' : 's'}).${tk ? ' Paying it now limits late fees and protects your credit record.' : ''}`) : ''}
+      <div class="btns" style="margin:12px 0">
+        ${open ? `<button class="btn p" data-act="lnPay" data-id="${l.id}">${ic.plus}Record ${tk ? 'repayment' : 'payment received'}</button>` : ''}
+        <button class="btn" data-act="lnFind" data-id="${l.id}">${ic.search}Find M-PESA payments</button>
+        ${!tk && open ? `<button class="btn" data-act="lnRemind" data-id="${l.id}">${ic.bell}Send reminder</button>` : ''}
+        <button class="btn" data-act="lnEdit" data-id="${l.id}">Edit</button></div>
+      <h3 style="margin:14px 0 6px">Schedule <small class="muted">${C.LOAN_FREQ[l.frequency] || ''}${l.frequency !== 'once' ? ' × ' + l.count : ''} · ${esc(C.LOAN_INTEREST[l.interest] || '')}${l.rate && l.interest !== 'none' && l.interest !== 'fixed' ? ' ' + l.rate + '%' : ''}</small></h3>
+      <table class="t"><thead><tr><th>#</th><th>Due</th><th style="text-align:right">Amount</th><th></th></tr></thead><tbody>
+        ${st.rows.map(r => `<tr><td>${r.n}</td><td>${dd(r.date, { day: 'numeric', month: 'short', year: '2-digit' })}</td><td class="num" style="text-align:right">${fmt(r.amount)}${r.interest ? `<div class="tiny muted">${fmt(r.principal)} + ${fmt(r.interest)} int.</div>` : ''}</td><td>${rowStatus(r, l)}</td></tr>`).join('')}
+      </tbody></table>
+      <h3 style="margin:14px 0 6px">Payments <small class="muted">${fmt(st.paid)}</small></h3>
+      ${st.payments.length ? `<div class="list">${st.payments.slice().reverse().map(p => `<div class="item" style="cursor:default"><div class="grow"><div class="t">${fmt(p.amount)}</div><div class="d">${dlong(p.date)}${p.note ? ' · ' + esc(p.note) : ''}${p.txId ? ' · <span class="chip g">linked transaction</span>' : ''}</div></div><button class="btn sm ghost" data-act="lnPayDel" data-id="${l.id}" data-p="${p.id}">Remove</button></div>`).join('')}</div>` : '<div class="empty small">No payments recorded yet.</div>'}
+      <div class="tiny muted" style="margin-top:8px">Started ${dlong(l.startDate)} with ${fmt(sc.principal)}${sc.fees ? ' · upfront fees ' + fmt(sc.fees) : ''}.${l.note ? ' ' + esc(l.note) : ''}</div>
+      <div class="btns" style="margin-top:14px">
+        ${open ? `<button class="btn" data-act="lnClose" data-id="${l.id}">Mark as fully settled</button>` : `<button class="btn" data-act="lnReopen" data-id="${l.id}">Reopen</button>`}
+        ${!tk && open ? `<button class="btn" data-act="lnWriteOff" data-id="${l.id}">Write off / forgive</button>` : ''}
+        <button class="btn d" data-act="lnDel" data-id="${l.id}">Delete loan</button></div>`);
+  }
+
+  // ---------------- Forms ----------------
+  function loanForm(l, dir) {
+    const S = getS(); const e = l || { direction: dir, name: '', type: dir === 'taken' ? 'Mobile / digital loan' : 'Friend or family', principal: '', interest: dir === 'taken' ? 'flatLoan' : 'none', rate: '', totalRepay: '', fees: '', frequency: 'once', count: 1, startDate: td(), firstDue: C.dateOnly(C.addDays(new Date(), 30)), matchKeyword: '', personId: '', note: '' };
+    const tk = e.direction === 'taken';
+    const types = tk ? C.LOAN_TYPES_TAKEN : C.LOAN_TYPES_GIVEN;
+    const ppl = (S.people || []).slice().sort((a, b) => a.name < b.name ? -1 : 1);
+    sheet((l ? 'Edit ' : 'New ') + (tk ? 'loan I took' : 'loan I gave'), `<form data-form="lnSave" data-id="${l ? l.id : ''}" data-dir="${e.direction}">
+      <label class="f"><span>${tk ? 'Lender' : 'Borrower'}</span><input class="in" name="name" required value="${esc(e.name)}" placeholder="${tk ? 'e.g. KCB, Stima Sacco, Tala, Mum' : 'e.g. Brian Otieno'}"></label>
+      <div class="frow"><label class="f"><span>Type</span><select class="in" name="type">${types.map(t => `<option ${e.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="f"><span>Person (optional)</span><select class="in" name="personId"><option value="">—</option>${ppl.map(p => `<option value="${p.id}" ${e.personId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>
+      <div class="frow"><label class="f"><span>Amount ${tk ? 'borrowed' : 'lent'} (KES)</span><input class="in" name="principal" type="number" min="1" step="any" required value="${esc(e.principal)}" data-in="lnCalc"></label>
+      <label class="f"><span>Date</span><input class="in" name="startDate" type="date" required value="${esc(e.startDate)}" data-in="lnCalc"></label></div>
+      <div class="frow"><label class="f"><span>Interest</span><select class="in" name="interest" data-in="lnCalc">${Object.entries(C.LOAN_INTEREST).map(([k, v]) => `<option value="${k}" ${e.interest === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label class="f" id="lnRateF"><span>Rate %</span><input class="in" name="rate" type="number" min="0" step="any" value="${esc(e.rate)}" data-in="lnCalc"></label>
+      <label class="f" id="lnTotF"><span>Total to repay (KES)</span><input class="in" name="totalRepay" type="number" min="0" step="any" value="${esc(e.totalRepay)}" data-in="lnCalc"></label></div>
+      <div class="frow"><label class="f"><span>Repayment</span><select class="in" name="frequency" data-in="lnCalc">${Object.entries(C.LOAN_FREQ).map(([k, v]) => `<option value="${k}" ${e.frequency === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label class="f" id="lnCountF"><span>Number of instalments</span><input class="in" name="count" type="number" min="1" max="600" value="${esc(e.count || 1)}" data-in="lnCalc"></label></div>
+      <div class="frow"><label class="f"><span>${'First'} payment due</span><input class="in" name="firstDue" type="date" required value="${esc(e.firstDue)}" data-in="lnCalc"></label>
+      ${tk ? `<label class="f"><span>Upfront fees (KES)</span><input class="in" name="fees" type="number" min="0" step="any" value="${esc(e.fees)}" data-in="lnCalc"></label>` : '<div></div>'}</div>
+      <div id="lnPreview" class="small" style="margin:-2px 0 12px"></div>
+      <label class="f"><span>Names in M-PESA / bank SMS (comma separated, optional)</span><input class="in" name="matchKeyword" value="${esc(e.matchKeyword || '')}" placeholder="${tk ? 'e.g. TALA, KCB M-PESA, STIMA SACCO' : 'e.g. BRIAN OTIENO'}"></label>
+      <div class="tiny muted" style="margin:-6px 0 10px">Used by “Find M-PESA payments” to suggest the transactions that belong to this loan.</div>
+      <label class="f"><span>Note</span><input class="in" name="note" value="${esc(e.note || '')}" placeholder="optional"></label>
+      <div class="btns"><button class="btn p" type="submit">Save</button></div></form>`, { after: () => calcPreview() });
+  }
+  function formLoan(f) {
+    const v = (n) => f.elements[n] ? f.elements[n].value : '';
+    return { principal: +v('principal') || 0, interest: v('interest'), rate: +v('rate') || 0, totalRepay: +v('totalRepay') || 0, fees: +v('fees') || 0, frequency: v('frequency'), count: v('frequency') === 'once' ? 1 : Math.max(1, +v('count') || 1), startDate: v('startDate'), firstDue: v('firstDue') };
+  }
+  function calcPreview() {
+    const f = document.querySelector('form[data-form=lnSave]'); if (!f) return;
+    const x = formLoan(f);
+    const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
+    show('lnRateF', x.interest !== 'none' && x.interest !== 'fixed'); show('lnTotF', x.interest === 'fixed'); show('lnCountF', x.frequency !== 'once');
+    const out = document.getElementById('lnPreview'); if (!out) return;
+    if (!x.principal || !x.firstDue) { out.innerHTML = ''; return; }
+    if (x.firstDue < x.startDate) { out.innerHTML = '<span class="neg">The first payment is before the loan date.</span>'; return; }
+    const sc = C.loanSchedule(x);
+    out.innerHTML = `<div class="alert i">${ic.info}<div>Total to repay <b>${fmt(sc.total)}</b>${sc.rows.length > 1 ? ` in ${sc.rows.length} instalments of about <b>${fmt(sc.instalment)}</b>` : ` on ${dlong(sc.rows[0].date)}`}. Interest ${fmt(sc.interest)}${sc.fees ? ' + fees ' + fmt(sc.fees) : ''}${sc.principal ? ' = <b>' + pct(sc.cost / sc.principal) + '</b> of the amount' : ''}. Last payment ${dlong(sc.rows[sc.rows.length - 1].date)}.</div></div>`;
+  }
+
+  function payForm(l) {
+    const S = getS(); const st = C.loanStatus(S, l, todayD()); const tk = isTaken(l);
+    const sugg = st.overdue > 0.5 ? st.overdue : st.next ? st.next.remaining : st.outstanding;
+    sheet((tk ? 'Repayment to ' : 'Payment from ') + who(l), `<form data-form="lnPay" data-id="${l.id}">
+      <div class="frow"><label class="f"><span>Amount (KES)</span><input class="in" name="amount" type="number" min="1" step="any" required value="${Math.round(Math.min(sugg, st.outstanding) * 100) / 100 || ''}"></label>
+      <label class="f"><span>Date</span><input class="in" name="date" type="date" required value="${td()}"></label></div>
+      <label class="f"><span>Also record it as a transaction</span><select class="in" name="accountId"><option value="">No, it's already in my M-PESA or bank messages</option>${S.accounts.filter(a => !a.archived).map(a => `<option value="${a.id}">Yes, ${tk ? 'paid from' : 'received into'} ${esc(a.name)}</option>`).join('')}</select></label>
+      <div class="tiny muted" style="margin:-6px 0 10px">If this payment came through M-PESA or the bank, use “Find M-PESA payments” instead so it isn't counted twice.</div>
+      <label class="f"><span>Note</span><input class="in" name="note" placeholder="optional"></label>
+      <div class="btns"><button class="btn p" type="submit">Save payment</button><button class="btn" type="button" data-act="lnOpen" data-id="${l.id}">Back</button></div></form>
+      <div class="tiny muted" style="margin-top:8px">Outstanding: ${fmt(st.outstanding)}${st.overdue > 0.5 ? ' · overdue ' + fmt(st.overdue) : ''}</div>`);
+  }
+
+  // Transactions that probably belong to a loan: the money going out / coming in, and the repayments.
+  function candidates(l) {
+    const S = getS(); const tk = isTaken(l);
+    const linked = new Set(); loans().forEach(x => (x.payments || []).forEach(p => p.txId && linked.add(p.txId)));
+    if (l.disburseTxId) linked.add(l.disburseTxId); loans().forEach(x => x.disburseTxId && linked.add(x.disburseTxId));
+    const keys = (l.matchKeyword || '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+    const person = l.personId ? (S.people || []).find(p => p.id === l.personId) : null;
+    const pkeys = new Set((person && person.keys) || []);
+    const hit = (t) => { const party = String(t.party || '').toUpperCase(), ref = String(t.reference || '').toUpperCase(); return keys.some(k => party.includes(k) || ref.includes(k)) || pkeys.has(C.partyKey(t.party)) || (!keys.length && !pkeys.size && party.includes(String(l.name || '').toUpperCase())); };
+    const from = C.dateOnly(C.addDays(C.parseISO(l.startDate), -7));
+    const pool = S.transactions.filter(t => C.active(t) && !linked.has(t.id) && t.date.slice(0, 10) >= from && hit(t));
+    const repayDir = tk ? 'out' : 'in', giveDir = tk ? 'in' : 'out';
+    const sd = C.parseISO(l.startDate);
+    const disb = l.disburseTxId ? [] : pool.filter(t => t.direction === giveDir && Math.abs(C.diffDays(sd, C.parseISO(t.date))) <= 7 && t.amount >= l.principal * 0.8 && t.amount <= l.principal * 1.05);
+    const reps = pool.filter(t => t.direction === repayDir && t.date.slice(0, 10) >= l.startDate);
+    return { disb, reps, hasKeys: keys.length || pkeys.size };
+  }
+  function findSheet(l) {
+    const c = candidates(l); const tk = isTaken(l);
+    const row = (t, kind) => `<div class="item" style="cursor:default"><div class="grow"><div class="t ell">${esc(t.party || '')}</div><div class="d">${dlong(t.date)} · ${esc(t.category)} › ${esc(t.subcategory)}</div></div><div class="a"><div class="num">${fmt(t.amount)}</div><button class="btn sm" style="margin-top:4px" data-act="lnLink" data-id="${l.id}" data-tx="${t.id}" data-k="${kind}">Link</button></div></div>`;
+    sheet('Find payments · ' + who(l), `${!c.hasKeys ? alertBox('i', 'Add the name that appears in your SMS (Edit › “Names in M-PESA / bank SMS”) or pick a tagged person to get better matches. Showing transactions that mention “' + esc(who(l)) + '”.') : ''}
+      ${c.disb.length ? `<h3 style="margin:6px 0">${tk ? 'Money you received' : 'Money you sent'} <small class="muted">so it isn't counted as ${tk ? 'income' : 'spending'}</small></h3>${c.disb.map(t => row(t, 'disb')).join('')}` : ''}
+      <h3 style="margin:12px 0 6px">${tk ? 'Repayments you made' : 'Repayments you received'} <small class="muted">${c.reps.length}</small></h3>
+      ${c.reps.length ? c.reps.map(t => row(t, 'pay')).join('') + `<div class="btns" style="margin-top:10px"><button class="btn p" data-act="lnLinkAll" data-id="${l.id}">Link all ${c.reps.length}</button></div>` : '<div class="empty small">No matching transactions found since ' + dlong(l.startDate) + '.</div>'}
+      <div class="btns" style="margin-top:10px"><button class="btn" data-act="lnOpen" data-id="${l.id}">Back to loan</button></div>`);
+  }
+  function linkTx(l, txId, kind) {
+    const S = getS(); const t = S.transactions.find(x => x.id === txId); if (!t) return;
+    const tk = isTaken(l);
+    if (kind === 'disb') { l.disburseTxId = t.id; Object.assign(t, { category: 'Transfer', subcategory: tk ? 'Loan received' : 'Loan given out' }); }
+    else { l.payments = l.payments || []; l.payments.push({ id: uid(), txId: t.id }); Object.assign(t, tk ? { category: 'Financial', subcategory: 'Loan repayment' } : { category: 'Transfer', subcategory: 'Loan repaid to me' }); }
+    Object.assign(t, { verified: true, confidence: 1, method: t.method === 'manual' ? 'manual' : 'user', loanId: l.id });
+    return t.id;
+  }
+
+  function scoreForm(x) {
+    const e = x || { date: td(), bureau: 'Metropol', score: '', max: '', note: '' };
+    sheet(x ? 'Edit credit score' : 'Record credit score', `<form data-form="lnScore" data-id="${x ? x.id : ''}">
+      <div class="frow"><label class="f"><span>Bureau</span><select class="in" name="bureau">${BUREAUS.map(b => `<option ${e.bureau === b ? 'selected' : ''}>${b}</option>`).join('')}</select></label>
+      <label class="f"><span>Date</span><input class="in" name="date" type="date" required value="${esc(e.date)}"></label></div>
+      <div class="frow"><label class="f"><span>Score</span><input class="in" name="score" type="number" min="0" required value="${esc(e.score)}"></label>
+      <label class="f"><span>Out of (optional)</span><input class="in" name="max" type="number" min="0" value="${esc(e.max || '')}" placeholder="e.g. 900"></label></div>
+      <label class="f"><span>Note</span><input class="in" name="note" value="${esc(e.note || '')}" placeholder="e.g. grade, or what changed"></label>
+      <div class="btns"><button class="btn p" type="submit">Save</button>${x ? `<button class="btn d" type="button" data-act="lnScoreDel" data-id="${x.id}">Delete</button>` : ''}</div></form>`);
+  }
+
+  // ---------------- Actions ----------------
+  const save = (ids) => { persist(ids || []); render(); };
+  const A = {
+    lnTab: (el) => { U.tab = el.dataset.t; closeSheet(); X.go('loans'); },
+    lnNew: (el) => loanForm(null, el.dataset.dir),
+    lnEdit: (el) => loanForm(byId(el.dataset.id)),
+    lnOpen: (el) => detail(el.dataset.id),
+    lnPay: (el) => payForm(byId(el.dataset.id)),
+    lnFind: (el) => findSheet(byId(el.dataset.id)),
+    lnLink: (el) => { const l = byId(el.dataset.id); const id = linkTx(l, el.dataset.tx, el.dataset.k); audit('Loan transaction linked', who(l)); persist(id ? [id] : []); render(); findSheet(l); },
+    lnLinkAll: (el) => { const l = byId(el.dataset.id); const ids = candidates(l).reps.map(t => linkTx(l, t.id, 'pay')).filter(Boolean); audit('Loan repayments linked', who(l) + ' · ' + ids.length); persist(ids); render(); detail(l.id); toast('Linked ' + ids.length + ' payment' + (ids.length === 1 ? '' : 's')); },
+    lnPayDel: (el) => { if (!X.confirmInline(el, 'Tap again')) return; const l = byId(el.dataset.id); const p = (l.payments || []).find(x => x.id === el.dataset.p); l.payments = (l.payments || []).filter(x => x.id !== el.dataset.p); const ids = []; if (p && p.txId) { const t = getS().transactions.find(x => x.id === p.txId); if (t) { delete t.loanId; ids.push(t.id); } } audit('Loan payment removed', who(l)); persist(ids); render(); detail(l.id); },
+    lnClose: (el) => { const l = byId(el.dataset.id); if (!X.confirmInline(el, 'Tap again to settle')) return; l.status = 'closed'; l.closedDate = td(); audit('Loan settled', who(l)); save(); detail(l.id); toast('Marked as settled'); },
+    lnReopen: (el) => { const l = byId(el.dataset.id); l.status = 'active'; delete l.closedDate; audit('Loan reopened', who(l)); save(); detail(l.id); },
+    lnWriteOff: (el) => { const l = byId(el.dataset.id); if (!X.confirmInline(el, 'Tap again to write off')) return; l.status = 'writtenOff'; l.closedDate = td(); audit('Loan written off', who(l)); save(); detail(l.id); },
+    lnDel: (el) => { if (!X.confirmInline(el, 'Tap again to delete')) return; const S = getS(); const l = byId(el.dataset.id); S.loans = loans().filter(x => x.id !== l.id); const ids = []; S.transactions.forEach(t => { if (t.loanId === l.id) { delete t.loanId; ids.push(t.id); } }); audit('Loan deleted', who(l)); closeSheet(); save(ids); },
+    lnRemind: (el) => {
+      const l = byId(el.dataset.id); const st = C.loanStatus(getS(), l, todayD());
+      const amt = st.overdue > 0.5 ? st.overdue : st.next ? st.next.remaining : st.outstanding;
+      const when = st.overdue > 0.5 ? 'was due on ' + dlong(st.rows.find(r => r.status === 'overdue').date) : st.next ? 'is due on ' + dlong(st.next.date) : 'is still outstanding';
+      const first = String(who(l)).split(' ')[0];
+      const msg = `Hi ${first}, just a friendly reminder about the loan of ${fmt(st.schedule.principal)} from ${dd(l.startDate, { day: 'numeric', month: 'short', year: 'numeric' })}. ${fmt(amt)} ${when}${st.outstanding > amt + 0.5 ? ' (' + fmt(st.outstanding) + ' left in total)' : ''}. Thank you!`;
+      sheet('Reminder to ' + who(l), `<label class="f"><span>Message</span><textarea class="in" id="lnMsg" rows="5">${esc(msg)}</textarea></label>
+        <div class="btns"><button class="btn p" data-act="lnShare" data-via="wa">Open in WhatsApp</button><button class="btn" data-act="lnShare" data-via="sms">Open in Messages</button><button class="btn" data-act="lnShare" data-via="copy">Copy</button></div>
+        <div class="tiny muted" style="margin-top:8px">Opens your own WhatsApp or SMS app with the message ready. You choose the contact and press send; ZAYO sends nothing by itself.</div>`);
+    },
+    lnShare: (el) => {
+      const m = (document.getElementById('lnMsg') || {}).value || '';
+      if (el.dataset.via === 'copy') { (navigator.clipboard ? navigator.clipboard.writeText(m) : Promise.reject()).then(() => toast('Copied'), () => toast('Could not copy')); return; }
+      const url = el.dataset.via === 'wa' ? 'https://wa.me/?text=' + encodeURIComponent(m) : 'sms:?&body=' + encodeURIComponent(m);
+      window.open(url, '_blank');
+    },
+    lnScore: (el) => scoreForm(scores().find(x => x.id === el.dataset.id)),
+    lnScoreDel: (el) => { const S = getS(); S.creditScores = scores().filter(x => x.id !== el.dataset.id); audit('Credit score deleted'); closeSheet(); save(); },
+    lnMigrate: () => {
+      const S = getS(); const ls = S.liabilities || []; if (!ls.length) return;
+      ls.forEach(x => {
+        const r = C.liabilityBalance(S, x);
+        const start = x.openingDate || td();
+        const l = { id: uid(), direction: 'taken', name: x.name, type: /credit/i.test(x.type) ? 'Hire purchase / credit' : 'Bank loan', principal: x.opening || 0, interest: 'none', rate: 0, frequency: 'once', count: 1, startDate: start, firstDue: C.dateOnly(C.addDays(new Date(), 30)) > start ? C.dateOnly(C.addDays(new Date(), 30)) : start, matchKeyword: x.matchKeyword || '', payments: r.ids.map(id => ({ id: uid(), txId: id })), createdAt: td(), status: 'active', needsPlan: true };
+        // Before, only part of each repayment reduced the debt (the rest was interest). Keep the same balance by adding that interest to the total.
+        const share = x.principalShare == null ? 1 : x.principalShare;
+        if (share < 1) { const paid = r.ids.reduce((s, id) => { const t = S.transactions.find(y => y.id === id); return s + (t ? t.amount : 0); }, 0); l.interest = 'fixed'; l.totalRepay = Math.round((x.opening || 0) + (1 - share) * paid); }
+        loans().push(l);
+      });
+      S.liabilities = []; audit('Liabilities moved to Loans', ls.length + ''); save(); toast('Moved ' + ls.length + ' to Loans — edit each one to add its repayment plan');
+    }
+  };
+
+  const F = {
+    lnSave: (fd, form) => {
+      const id = form.dataset.id; const x = formLoan(form);
+      if (x.firstDue < x.startDate) return toast('The first payment can\'t be before the loan date');
+      if (x.interest === 'fixed' && x.totalRepay < x.principal) return toast('Total to repay should be at least the amount borrowed');
+      const l = id ? byId(id) : { id: uid(), direction: form.dataset.dir, payments: [], createdAt: td(), status: 'active' };
+      delete l.needsPlan;
+      Object.assign(l, x, { name: (fd.get('name') || '').trim(), type: fd.get('type'), personId: fd.get('personId') || '', matchKeyword: (fd.get('matchKeyword') || '').trim(), note: (fd.get('note') || '').trim() });
+      if (l.personId && !l.matchKeyword) { const p = (getS().people || []).find(y => y.id === l.personId); if (p && p.keys && p.keys.length) l.matchKeyword = p.keys.join(', '); }
+      if (!id) loans().push(l);
+      audit(id ? 'Loan edited' : 'Loan added', who(l) + ' · ' + fmt(l.principal));
+      persist([]); render();
+      const c = candidates(l);
+      if (!id && (c.disb.length || c.reps.length)) { findSheet(l); toast('Saved. These transactions look like they belong to this loan.'); } else detail(l.id);
+    },
+    lnPay: (fd, form) => {
+      const S = getS(); const l = byId(form.dataset.id); const amount = C.round2(+fd.get('amount') || 0); if (!amount) return;
+      const date = fd.get('date'); const note = fd.get('note') || ''; const accId = fd.get('accountId'); const ids = [];
+      l.payments = l.payments || [];
+      if (accId) {
+        const tk = isTaken(l);
+        const t = { id: uid(), type: 'manual', source: 'manual', direction: tk ? 'out' : 'in', amount, fee: 0, date: date + 'T12:00', accountId: accId, party: who(l), note: note || (tk ? 'Loan repayment' : 'Loan repaid to me'), category: tk ? 'Financial' : 'Transfer', subcategory: tk ? 'Loan repayment' : 'Loan repaid to me', verified: true, confidence: 1, method: 'manual', loanId: l.id, createdAt: new Date().toISOString() };
+        S.transactions.push(t); ids.push(t.id); l.payments.push({ id: uid(), txId: t.id, note });
+      } else l.payments.push({ id: uid(), date, amount, note });
+      const st = C.loanStatus(S, l, todayD());
+      audit('Loan payment recorded', who(l) + ' · ' + fmt(amount));
+      persist(ids); render(); detail(l.id);
+      toast(st.outstanding <= 0.5 ? 'Fully repaid 🎉' : 'Saved · ' + fmt(st.outstanding) + ' left');
+    },
+    lnScore: (fd, form) => {
+      const id = form.dataset.id; const x = id ? scores().find(y => y.id === id) : { id: uid() };
+      Object.assign(x, { bureau: fd.get('bureau'), date: fd.get('date'), score: +fd.get('score'), max: +fd.get('max') || '', note: (fd.get('note') || '').trim() });
+      if (!id) scores().push(x); audit('Credit score recorded', x.bureau + ' ' + x.score); closeSheet(); save();
+    }
+  };
+  const IN = { lnCalc: () => calcPreview() };
+
+  /** Loan instalments for the Financial Calendar (ids start with ln_). */
+  function derivedEvents() {
+    const S = getS(); if (!S) return []; const out = []; const T = todayD();
+    (S.loans || []).filter(l => !l.deleted && !l.needsPlan && l.status !== 'closed' && l.status !== 'writtenOff').forEach(l => {
+      const st = C.loanStatus(S, l, T); const tk = isTaken(l);
+      st.rows.forEach(r => out.push({ id: 'ln_' + l.id + '_' + r.n, loanId: l.id, title: tk ? 'Repay ' + who(l) : who(l) + ' repays you', type: 'Loan repayment', date: r.date, amount: r.status === 'paid' ? r.amount : C.round2(r.amount - r.covered), direction: tk ? 'out' : 'in', recur: 'none', loan: true, reminderDays: 3, paidDates: r.status === 'paid' ? [r.date] : [] }));
+    });
+    return out;
+  }
+  /** Loan repayments you owe that are overdue or due within 3 days (for the reminder bell). */
+  function dueSoon() {
+    const S = getS(); if (!S) return 0; const T = todayD();
+    return C.loanInstalments(S, C.addDays(T, -3650), T, T).filter(x => isTaken(x.loan) && x.remaining > 0.5 && x.row.date < C.dateOnly(T)).length;
+  }
+
+  window.FinLoans = { view, after, A, F, IN, derivedEvents, dueSoon, open: (id) => detail(id), tab: (t) => { U.tab = t; } };
+})();
+</script>
+<script>
+/* ZAYO — Monthly (spending by month or by salary cycle, in buckets) and Savings & cover (savings, investments, insurance). */
+(function () {
+  'use strict';
+  const C = window.FinCore, X = window.FinUI;
+  const { esc, fmt, fmtK, pct, dd, dlong, ic, alertBox, barHtml, sheet, closeSheet, toast, chart, audit, persist, render, getS, uid } = X;
+  const U = { mode: 'month', idx: 0, open: {}, wtab: 'savings' };
+  const td = () => C.dateOnly(new Date());
+  const BUCKETS = [
+    { id: 'Essential', label: 'Essentials', color: '#1F3D2F', hint: 'rent, food, transport, bills, school, children' },
+    { id: 'Obligations', label: 'Obligations', color: '#B5483D', hint: 'loans, charges, insurance, family support' },
+    { id: 'Lifestyle', label: 'Lifestyle', color: '#C27B37', hint: 'eating out, shopping, entertainment, personal' },
+    { id: 'Other', label: 'Other spending', color: '#B3A899', hint: 'anything not in a bucket yet' }
+  ];
+  const SAVE_COLOR = '#3F7D58';
+
+  // ---------------- Periods ----------------
+  function periods(n) {
+    const S = getS(); const today = new Date(); const out = [];
+    if (U.mode === 'cycle') {
+      C.payCycles(S.settings, today, n).forEach(([f, t]) => out.push({ from: f, to: t, label: dd(f) + ' – ' + dd(C.dateOnly(C.addDays(C.parseISO(t), -1))), short: dd(f, { month: 'short' }) + ' ' + C.parseISO(f).getDate() }));
+    } else {
+      C.lastMonths(n, today).forEach(k => { const [f, t] = C.monthRange(k); out.push({ from: f, to: t, label: dd(f, { month: 'long', year: 'numeric' }), short: dd(f, { month: 'short' }) }); });
+    }
+    return out; // oldest first
+  }
+  const bucketOf = (S, cat, sub) => { const id = C.envelopeFor(S, cat, sub); const e = id && (S.envelopes || []).find(x => x.id === id); const g = e ? e.group : null; return g === 'Essential' || g === 'Obligations' || g === 'Lifestyle' ? g : 'Other'; };
+
+  /** Everything for one period: spending by bucket › category › subcategory, savings, income, fees, top payees. */
+  function crunch(p) {
+    const S = getS(); const out = { income: 0, spend: 0, saved: 0, invested: 0, fees: 0, buckets: {}, cats: {}, payees: {}, ids: [], saveIds: [], incomeIds: [], n: 0, biggest: [] };
+    BUCKETS.forEach(b => out.buckets[b.id] = { total: 0, cats: {} });
+    const acc = Object.fromEntries(S.accounts.map(a => [a.id, a]));
+    S.transactions.forEach(t => {
+      if (!C.active(t) || t.date < p.from || t.date >= p.to) return;
+      if (C.isIncome(t)) { out.income += t.amount; out.incomeIds.push(t.id); }
+      C.expenseItems(t).forEach(it => {
+        const b = bucketOf(S, it.category, it.subcategory); const B = out.buckets[b];
+        B.total += it.amount; const c = B.cats[it.category] = B.cats[it.category] || { total: 0, subs: {}, ids: [] };
+        c.total += it.amount; c.subs[it.subcategory] = (c.subs[it.subcategory] || 0) + it.amount; if (!c.ids.includes(t.id)) c.ids.push(t.id);
+        out.cats[it.category] = (out.cats[it.category] || 0) + it.amount; out.spend += it.amount; if (it.isFee) out.fees += it.amount;
+        if (!it.isFee) { const k = t.party || it.subcategory; out.payees[k] = (out.payees[k] || 0) + it.amount; out.biggest.push(t); }
+        if (!out.ids.includes(t.id)) { out.ids.push(t.id); out.n++; }
+      });
+      if (C.isSaving(t)) {
+        const inv = t.category === 'Investments' || (t.direction === 'transfer' && acc[t.toAccountId] && acc[t.toAccountId].type === 'investment');
+        if (inv) out.invested += t.amount; else out.saved += t.amount; out.saveIds.push(t.id);
+      }
+    });
+    out.left = C.round2(out.income - out.spend - out.saved - out.invested);
+    out.biggest = out.biggest.sort((a, b) => b.amount - a.amount).slice(0, 5);
+    return out;
+  }
+
+  // ---------------- Monthly view ----------------
+  function vMonthly() {
+    const N = 12; const ps = periods(N); if (U.idx >= ps.length) U.idx = 0;
+    const p = ps[ps.length - 1 - U.idx]; const cur = crunch(p);
+    const prev = ps.slice(Math.max(0, ps.length - 1 - U.idx - 3), ps.length - 1 - U.idx).map(crunch);
+    const avg = (f) => prev.length ? prev.reduce((s, x) => s + f(x), 0) / prev.length : 0;
+    const today = new Date(); const live = p.from <= td() && td() < p.to;
+    const daysTotal = C.diffDays(C.parseISO(p.from), C.parseISO(p.to)); const daysGone = live ? Math.max(1, C.diffDays(C.parseISO(p.from), today) + 1) : daysTotal;
+    const pace = live ? cur.spend / daysGone * daysTotal : cur.spend;
+    U._series = ps.map(x => Object.assign({ p: x }, crunch(x)));
+    const delta = (now, before, upGood) => { if (!before) return ''; const d = (now - before) / before; if (Math.abs(d) < 0.05) return '<span class="tiny muted">≈ usual</span>'; return `<span class="tiny ${(d > 0) !== !!upGood ? 'neg' : 'pos'}">${d > 0 ? '▲' : '▼'} ${Math.round(Math.abs(d) * 100)}% vs usual</span>`; };
+    const sal = (getS().settings._salary || []).slice(-1)[0];
+    // biggest change vs usual
+    const changes = Object.keys(Object.assign({}, cur.cats, ...prev.map(x => x.cats))).map(c => ({ c, now: cur.cats[c] || 0, was: avg(x => x.cats[c] || 0) })).filter(x => x.was > 500 || x.now > 500).map(x => Object.assign(x, { d: x.now - x.was })).sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
+    const notes = [];
+    const lowInc = cur.income < cur.spend * 0.5; // salary for this month probably landed in the previous one
+    if (live && cur.income && !lowInc) notes.push(`You have spent <b>${pct(cur.spend / cur.income)}</b> of this ${U.mode === 'cycle' ? 'cycle' : 'month'}'s income with ${daysTotal - daysGone + 1} day${daysTotal - daysGone + 1 === 1 ? '' : 's'} to go.`);
+    if (live && prev.length && pace > avg(x => x.spend) * 1.1) notes.push(`At this pace you'll spend about <b>${fmt(pace)}</b>, more than your usual ${fmt(avg(x => x.spend))}.`);
+    if (changes[0] && prev.length) notes.push(`${esc(changes[0].c)} is ${changes[0].d > 0 ? 'up' : 'down'} <b>${fmt(Math.abs(changes[0].d))}</b> on your 3-${U.mode === 'cycle' ? 'cycle' : 'month'} average.`);
+    const topP = Object.entries(cur.payees).sort((a, b) => b[1] - a[1])[0];
+    if (topP) notes.push(`Most money went to <b>${esc(topP[0])}</b> (${fmt(topP[1])}).`);
+    if (cur.fees > 50) notes.push(`Transaction charges: <b>${fmt(cur.fees)}</b>.`);
+    const spendCats = Object.keys(Object.assign({}, ...U._series.slice(-6).map(x => x.cats))).sort((a, b) => (U._series.slice(-6).reduce((s, x) => s + (x.cats[b] || 0), 0)) - (U._series.slice(-6).reduce((s, x) => s + (x.cats[a] || 0), 0)));
+    const last6 = U._series.slice(Math.max(0, U._series.length - U.idx - 6), U._series.length - U.idx).reverse();
+    const maxCell = Math.max(1, ...last6.flatMap(x => Object.values(x.cats)));
+    return `<div class="row between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
+        <div class="seg"><button class="${U.mode === 'month' ? 'on' : ''}" data-act="moMode" data-m="month">Calendar months</button><button class="${U.mode === 'cycle' ? 'on' : ''}" data-act="moMode" data-m="cycle">Salary to salary</button></div>
+        <div class="row" style="gap:6px"><button class="btn sm" data-act="moStep" data-d="1" ${U.idx >= N - 1 ? 'disabled' : ''}>‹</button><button class="btn sm" data-act="moStep" data-d="-1" ${U.idx === 0 ? 'disabled' : ''}>›</button></div></div>
+      <div class="chips" style="margin-bottom:12px">${ps.slice().reverse().map((x, i) => `<button class="${i === U.idx ? 'on' : ''}" data-act="moPick" data-i="${i}">${esc(x.short)}</button>`).join('')}</div>
+      ${U.mode === 'month' && lowInc && sal && sal < p.from && C.diffDays(C.parseISO(sal), C.parseISO(p.from)) <= 12 ? alertBox('i', `Your salary for this month came in on <b>${dlong(sal)}</b>, before the month started, so income here looks low. <a href="#" data-act="moMode" data-m="cycle">See it salary to salary</a> to track spending against it.`) : ''}
+      ${U.mode === 'cycle' ? alertBox('i', sal ? `Cycles start the day your salary lands. Latest salary: <b>${dlong(sal)}</b>.` : 'No salary found yet. Cycles use your usual payday until a transaction in Income › Salary arrives.') : ''}
+      <div class="hero"><div class="l">${esc(p.label)}${live ? ' · so far' : ''}</div><div class="big num">${fmt(cur.spend)}</div><div class="tiny" style="opacity:.8;margin:-4px 0 10px">spent ${prev.length ? '· usual ' + fmt(avg(x => x.spend)) : ''}</div>
+        <div class="row"><div class="pill"><span>Income</span><b class="num">${fmt(cur.income)}</b></div><div class="pill"><span>Saved & invested</span><b class="num">${fmt(cur.saved + cur.invested)}</b></div><div class="pill"><span>Left over</span><b class="num">${fmt(cur.left)}</b></div></div>
+        ${live ? `<div style="margin-top:10px">${barHtml(daysGone / daysTotal, '', null)}<div class="tiny" style="opacity:.8;margin-top:4px">Day ${daysGone} of ${daysTotal}</div></div>` : ''}</div>
+      ${notes.length ? `<div class="card ai"><div class="tag">${ic.spark.replace('<svg', '<svg width="14" height="14"')} This ${U.mode === 'cycle' ? 'cycle' : 'month'}</div>${notes.map(n => `<div class="small" style="margin:4px 0">${n}</div>`).join('')}</div>` : ''}
+      <div class="card"><h3>Buckets <small>${lowInc ? 'share of spending' : 'share of income'}</small></h3>
+        ${BUCKETS.map(b => { const B = cur.buckets[b.id]; const was = avg(x => x.buckets[b.id].total); if (!B.total && !was) return ''; const open = U.open[b.id];
+          return `<div style="margin-bottom:12px"><div class="row between" style="cursor:pointer" data-act="moBucket" data-b="${b.id}"><div><b>${b.label}</b> <span class="tiny muted">${b.hint}</span></div><div style="text-align:right;white-space:nowrap"><b class="num">${fmt(B.total)}</b><div>${delta(B.total, was)}</div></div></div>
+            ${barHtml(lowInc ? (cur.spend ? B.total / cur.spend : 0) : cur.income ? B.total / cur.income : 0, b.id === 'Obligations' ? 'r' : b.id === 'Lifestyle' ? 'o' : '')}
+            <div class="tiny muted">${lowInc ? (cur.spend ? pct(B.total / cur.spend) + ' of spending · ' : '') : cur.income ? pct(B.total / cur.income) + ' of income · ' : ''}<a href="#" data-act="moBucket" data-b="${b.id}">${open ? 'Hide' : 'Show'} categories</a></div>
+            ${open ? `<div style="margin-top:6px">${Object.entries(B.cats).sort((a, b2) => b2[1].total - a[1].total).map(([c, v]) => `<div class="item" data-act="moTx" data-c="${esc(c)}" data-b="${b.id}"><div class="av" style="background:${C.CATEGORY_COLORS[c] || '#B3A899'}">${esc(c.slice(0, 2))}</div><div class="grow"><div class="t">${esc(c)}</div><div class="d ell">${Object.entries(v.subs).sort((a, b2) => b2[1] - a[1]).map(([s, a]) => esc(s) + ' ' + fmtK(a)).join(' · ')}</div></div><div class="a num">${fmt(v.total)}</div></div>`).join('') || '<div class="empty small">Nothing here.</div>'}</div>` : ''}</div>`; }).join('')}
+        <div style="border-top:1px solid var(--line);padding-top:10px"><div class="row between" style="cursor:pointer" data-act="moSaveTx"><div><b>Saved & invested</b> <span class="tiny muted">not spending</span></div><div style="text-align:right;white-space:nowrap"><b class="num pos">${fmt(cur.saved + cur.invested)}</b><div>${delta(cur.saved + cur.invested, avg(x => x.saved + x.invested), true)}</div></div></div>
+          ${barHtml(cur.income ? (cur.saved + cur.invested) / cur.income : 0, '')}<div class="tiny muted">Savings ${fmt(cur.saved)} · investments ${fmt(cur.invested)}${cur.income ? ' · ' + pct((cur.saved + cur.invested) / cur.income) + ' of income' : ''}</div></div></div>
+      <div class="card"><h3>Month by month <small>last 12 ${U.mode === 'cycle' ? 'cycles' : 'months'}</small></h3><div class="chart"><canvas id="chMo"></canvas></div></div>
+      <div class="card"><h3>Category by ${U.mode === 'cycle' ? 'cycle' : 'month'} <small>newest first</small></h3><div style="overflow-x:auto"><table class="t" style="min-width:520px"><thead><tr><th>Category</th>${last6.map(x => `<th style="text-align:right">${esc(x.p.short)}</th>`).join('')}</tr></thead><tbody>
+        ${spendCats.map(c => `<tr><td>${esc(c)}</td>${last6.map(x => { const v = x.cats[c] || 0; return `<td class="num" style="text-align:right;background:rgba(194,123,55,${(v / maxCell * 0.35).toFixed(3)})">${v ? fmtK(v) : '<span class="faint">–</span>'}</td>`; }).join('')}</tr>`).join('')}
+        <tr><td><b>Total spent</b></td>${last6.map(x => `<td class="num" style="text-align:right"><b>${fmtK(x.spend)}</b></td>`).join('')}</tr>
+        <tr><td>Income</td>${last6.map(x => `<td class="num pos" style="text-align:right">${fmtK(x.income)}</td>`).join('')}</tr>
+        <tr><td>Saved & invested</td>${last6.map(x => `<td class="num" style="text-align:right">${fmtK(x.saved + x.invested)}</td>`).join('')}</tr></tbody></table></div></div>
+      ${cur.biggest.length ? `<div class="card"><h3>Biggest payments</h3>${cur.biggest.map(t => `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span class="ell">${esc(t.party || '')} <span class="tiny muted">${dd(t.date)} · ${esc(t.category)}</span></span><span class="num">${fmt(t.amount)}</span></div>`).join('')}</div>` : ''}`;
+  }
+  function aMonthly() {
+    const s = U._series; if (!s) return;
+    chart('chMo', { type: 'bar', data: { labels: s.map(x => x.p.short), datasets: BUCKETS.map(b => ({ label: b.label, data: s.map(x => C.round2(x.buckets[b.id].total)), backgroundColor: b.color, stack: 's', borderRadius: 3 }))
+      .concat([{ label: 'Saved & invested', data: s.map(x => C.round2(x.saved + x.invested)), backgroundColor: SAVE_COLOR, stack: 's', borderRadius: 3 }, { type: 'line', label: 'Income', data: s.map(x => C.round2(x.income)), borderColor: '#8C6A4F', backgroundColor: '#8C6A4F', pointRadius: 2, tension: .3 }]) },
+      options: { plugins: { legend: { display: true, labels: { boxWidth: 10, font: { size: 10 } } } }, scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, ticks: { callback: (v) => fmtK(v) }, grid: { color: '#EFE6D9' } } } } });
+  }
+  function txSheet(title, ids) {
+    const S = getS(); const set = new Set(ids); const list = S.transactions.filter(t => set.has(t.id)).sort((a, b) => a.date < b.date ? 1 : -1);
+    sheet(title, `<div class="small muted" style="margin-bottom:6px">${list.length} transaction${list.length === 1 ? '' : 's'} · ${fmt(list.reduce((s, t) => s + t.amount, 0))}</div>${list.map(t => `<div class="item" data-act="openTx" data-id="${t.id}"><div class="grow"><div class="t ell">${esc(t.party || '')}</div><div class="d">${dlong(t.date)} · ${esc(t.category)} › ${esc(t.subcategory)}</div></div><div class="a num">${fmt(t.amount)}</div></div>`).join('')}`);
+  }
+
+  // ---------------- Savings & investments ----------------
+  const isSaveAcc = (a) => !a.archived && (a.type === 'savings' || a.type === 'investment');
+  function flows(a, from, to) {
+    const S = getS(); let dep = 0, wd = 0, growth = 0;
+    S.transactions.forEach(t => {
+      if (!C.active(t) || t.date < from || t.date >= to) return;
+      if (t.direction === 'transfer' && t.toAccountId === a.id) dep += t.amount;
+      else if (t.accountId === a.id && t.direction === 'in') { if (t.category === 'Income' || t.subcategory === 'Balance adjustment') growth += t.amount; else dep += t.amount; }
+      else if (t.accountId === a.id && (t.direction === 'out' || t.direction === 'transfer')) wd += t.amount + (t.fee || 0);
+    });
+    return { dep: C.round2(dep), wd: C.round2(wd), growth: C.round2(growth), net: C.round2(dep - wd) };
+  }
+  function vSavings() {
+    const S = getS(); const accs = S.accounts.filter(isSaveAcc); const today = new Date();
+    const [mf, mt] = C.monthRange(C.monthKey(td()));
+    const rows = accs.map(a => { const bal = C.accountBalance(S, a); const m = flows(a, mf, mt); const hist = C.lastMonths(6, today).map(k => { const [f, t] = C.monthRange(k); return flows(a, f, t).net; }); return { a, bal, m, hist }; });
+    const total = rows.reduce((s, x) => s + x.bal, 0); const thisMonth = rows.reduce((s, x) => s + x.m.net, 0);
+    const target = rows.reduce((s, x) => s + (+x.a.monthlyTarget || 0), 0);
+    const yearInt = rows.reduce((s, x) => s + x.bal * (+x.a.rate || 0) / 100, 0);
+    const holdings = (S.portfolio || []).filter(h => !h.accountId && !h.sold);
+    return `<div class="hero"><div class="l">Savings & investments</div><div class="big num">${fmt(total + holdings.reduce((s, h) => s + (+h.currentValue || 0), 0))}</div>
+        <div class="row"><div class="pill"><span>Added this month</span><b class="num">${fmt(thisMonth)}</b></div><div class="pill"><span>Monthly target</span><b class="num">${target ? fmt(target) : '—'}</b></div><div class="pill"><span>Est. yearly interest</span><b class="num">${yearInt ? fmt(yearInt) : '—'}</b></div></div>
+        ${target ? `<div style="margin-top:10px">${barHtml(Math.max(0, thisMonth) / target, '')}<div class="tiny" style="opacity:.8;margin-top:4px">${pct(Math.max(0, thisMonth) / target)} of this month's savings target</div></div>` : ''}</div>
+      <div class="btns" style="margin-bottom:12px"><button class="btn p" data-act="svMove" data-k="dep" data-id="">${ic.down}Save money</button><button class="btn" data-act="editAcc" data-id="">${ic.plus}Add savings or investment account</button></div>
+      ${rows.length ? '' : alertBox('i', 'Add your M-Shwari, SACCO, money market fund, fixed deposit or T-bill as an account of type “Savings account” or “Investment account”.')}
+      ${rows.map(x => { const a = x.a; const tgt = +a.monthlyTarget || 0; const maxH = Math.max(1, ...x.hist.map(Math.abs));
+        return `<div class="card" data-act="svOpen" data-id="${a.id}" style="cursor:pointer"><div class="row between"><div><h3 style="margin:0">${esc(a.name)}</h3><div class="tiny muted">${a.type === 'investment' ? 'Investment' : 'Savings'}${a.provider ? ' · ' + esc(a.provider) : ''}${a.rate ? ' · ' + a.rate + '% a year' : ''}${a.lockedUntil ? ' · locked until ' + dd(a.lockedUntil, { day: 'numeric', month: 'short', year: 'numeric' }) : ''}</div></div><div style="text-align:right"><div class="num" style="font-size:18px"><b>${fmt(x.bal)}</b></div>${a.rate ? `<div class="tiny muted">≈ ${fmt(x.bal * a.rate / 1200)}/month interest</div>` : ''}</div></div>
+          ${tgt ? `<div style="margin-top:8px">${barHtml(Math.max(0, x.m.net) / tgt, x.m.net >= tgt ? '' : 'o')}<div class="tiny muted">${fmt(Math.max(0, x.m.net))} of ${fmt(tgt)} this month${x.m.net >= tgt ? ' ✓' : ' · ' + fmt(tgt - Math.max(0, x.m.net)) + ' to go'}${a.saveDay ? ' · due on the ' + a.saveDay + ordinal(a.saveDay) : ''}</div></div>` : `<div class="tiny muted" style="margin-top:6px">This month: ${x.m.net >= 0 ? '+' : ''}${fmt(x.m.net)} · <a href="#" data-act="svOpen" data-id="${a.id}">set a monthly target</a></div>`}
+          <div class="row" style="gap:4px;align-items:flex-end;height:36px;margin-top:8px">${x.hist.map((v, i) => `<div title="${fmt(v)}" style="flex:1;height:${Math.max(2, Math.abs(v) / maxH * 34)}px;background:${v >= 0 ? '#6E9B7E' : '#B5483D'};border-radius:3px;opacity:${i === 5 ? 1 : .6}"></div>`).join('')}</div>
+          <div class="tiny muted">Money in, less withdrawals, last 6 months</div></div>`; }).join('')}
+      ${holdings.length ? `<div class="card"><h3>Other holdings <small><a href="#" data-act="nav" data-v="markets">Portfolio</a></small></h3>${holdings.map(h => `<div class="row between small" style="padding:5px 0"><span>${esc(h.name)}</span><span class="num">${fmt(+h.currentValue || 0)}</span></div>`).join('')}</div>` : ''}`;
+  }
+  const ordinal = (n) => { n = +n; return (n % 100 >= 11 && n % 100 <= 13) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'); };
+  function svSheet(a) {
+    const S = getS(); const bal = C.accountBalance(S, a);
+    const moves = S.transactions.filter(t => C.active(t) && (t.accountId === a.id || t.toAccountId === a.id)).sort((x, y) => x.date < y.date ? 1 : -1).slice(0, 15);
+    sheet(a.name, `<div class="row between" style="margin-bottom:10px"><div class="small muted">${a.type === 'investment' ? 'Investment account' : 'Savings account'}</div><b class="num" style="font-size:20px">${fmt(bal)}</b></div>
+      <div class="btns" style="margin-bottom:12px"><button class="btn p" data-act="svMove" data-k="dep" data-id="${a.id}">${ic.down}Add money</button><button class="btn" data-act="svMove" data-k="wd" data-id="${a.id}">${ic.up}Withdraw</button><button class="btn" data-act="svMove" data-k="int" data-id="${a.id}">${ic.trend}Interest / growth</button></div>
+      <form data-form="svSave" data-id="${a.id}">
+        <div class="frow"><label class="f"><span>Provider</span><input class="in" name="provider" value="${esc(a.provider || '')}" placeholder="e.g. Stima Sacco, CIC, Equity"></label><label class="f"><span>Interest / return % a year</span><input class="in" name="rate" type="number" min="0" step="any" value="${esc(a.rate || '')}"></label></div>
+        <div class="frow"><label class="f"><span>Monthly saving target (KES)</span><input class="in" name="monthlyTarget" type="number" min="0" value="${esc(a.monthlyTarget || '')}"></label><label class="f"><span>Save on day of month</span><input class="in" name="saveDay" type="number" min="1" max="31" value="${esc(a.saveDay || '')}" placeholder="optional"></label></div>
+        <label class="f"><span>Locked until (fixed deposits, T-bills)</span><input class="in" name="lockedUntil" type="date" value="${esc(a.lockedUntil || '')}"></label>
+        <div class="btns"><button class="btn" type="submit">Save details</button><button class="btn ghost" type="button" data-act="editAcc" data-id="${a.id}">Account settings</button></div></form>
+      <div class="tiny muted" style="margin:6px 0 12px">With a target and a day, ZAYO puts the saving on your calendar and reminds you.</div>
+      <h3 style="margin:8px 0 4px">Recent movements</h3>${moves.map(t => { const inn = t.toAccountId === a.id || (t.accountId === a.id && t.direction === 'in'); return `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span class="ell">${esc(t.party || t.note || '')} <span class="tiny muted">${dd(t.date)}</span></span><span class="num ${inn ? 'pos' : ''}">${inn ? '+' : '-'}${fmt(t.amount).replace('KES ', '')}</span></div>`; }).join('') || '<div class="empty small">No movements yet.</div>'}`);
+  }
+  function moveSheet(k, a) {
+    const S = getS(); const liquid = S.accounts.filter(x => !x.archived && C.LIQUID_TYPES.has(x.type)); const saves = S.accounts.filter(isSaveAcc);
+    const title = k === 'dep' ? 'Save money' : k === 'wd' ? 'Withdraw' : 'Interest or growth';
+    sheet(title + (a ? ' · ' + a.name : ''), `<form data-form="svMove" data-k="${k}">
+      ${a ? `<input type="hidden" name="acc" value="${a.id}">` : `<label class="f"><span>Savings / investment account</span><select class="in" name="acc">${saves.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>`}
+      <div class="frow"><label class="f"><span>Amount (KES)</span><input class="in" name="amount" type="number" min="1" step="any" required value="${a && k === 'dep' && a.monthlyTarget ? Math.max(0, a.monthlyTarget - flows(a, ...C.monthRange(C.monthKey(td()))).net) || '' : ''}"></label><label class="f"><span>Date</span><input class="in" name="date" type="date" required value="${td()}"></label></div>
+      ${k === 'int' ? '<div class="tiny muted" style="margin:-4px 0 10px">Recorded as income (Dividends & interest) into this account.</div>' : `<label class="f"><span>${k === 'dep' ? 'From' : 'To'}</span><select class="in" name="other">${liquid.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>`}
+      <div class="tiny muted" style="margin:-4px 0 10px">If this already shows in your M-PESA or bank messages, import those instead so it isn't counted twice.</div>
+      <button class="btn p" type="submit">Save</button></form>`);
+  }
+
+  // ---------------- Insurance ----------------
+  const POLICY_TYPES = ['Medical', 'Life', 'Motor', 'Education', 'Home & contents', 'Funeral / last expense', 'Business', 'Other'];
+  const PFREQ = { monthly: ['Monthly', 1], quarterly: ['Quarterly', 3], biannual: ['Every 6 months', 6], annual: ['Yearly', 12] };
+  const policies = () => { const S = getS(); S.policies = S.policies || []; return S.policies; };
+  function premiumPays(p) {
+    const S = getS(); const byId = {}; S.transactions.forEach(t => byId[t.id] = t);
+    return (p.payments || []).map(x => { if (x.txId) { const t = byId[x.txId]; return t && C.active(t) ? { id: x.id, date: t.date.slice(0, 10), amount: t.amount, txId: t.id } : null; } return { id: x.id, date: x.date, amount: +x.amount || 0 }; }).filter(Boolean).sort((a, b) => a.date < b.date ? -1 : 1);
+  }
+  function policyStatus(p, today) {
+    today = today || new Date(); const t = C.dateOnly(today);
+    const step = (PFREQ[p.frequency] || PFREQ.monthly)[1]; const first = C.parseISO(p.firstDue || p.startDate);
+    const end = p.status === 'cancelled' ? (p.endDate || t) : C.dateOnly(C.addMonths(today, 13));
+    const dues = []; for (let i = 0; i < 600; i++) { const d = C.dateOnly(C.addMonths(first, step * i)); if (d > end) break; dues.push(d); }
+    const pays = premiumPays(p); const paid = pays.reduce((s, x) => s + x.amount, 0); const prem = +p.premium || 0;
+    let cum = 0; const rows = dues.map(d => { const before = cum; cum += prem; const covered = Math.min(prem, Math.max(0, paid - before)); return { date: d, amount: prem, covered, status: covered >= prem - 0.5 ? 'paid' : d < t ? 'overdue' : 'due' }; });
+    const overdue = rows.filter(r => r.status === 'overdue'); const next = rows.find(r => r.status !== 'paid' && r.date >= t) || null;
+    const renew = p.renewalDate ? C.diffDays(today, C.parseISO(p.renewalDate)) : null;
+    const annual = prem * 12 / step;
+    let state = p.status === 'cancelled' ? 'cancelled' : overdue.length ? 'overdue' : 'ok';
+    return { rows, pays, paid, overdue: overdue.reduce((s, r) => s + r.amount - r.covered, 0), firstOverdue: overdue[0] ? overdue[0].date : null, next, renew, annual, state, monthly: annual / 12 };
+  }
+  function polChip(st) {
+    if (st.state === 'cancelled') return '<span class="chip">Cancelled</span>';
+    if (st.state === 'overdue') return `<span class="chip r">${fmt(st.overdue)} unpaid</span>`;
+    if (st.next && C.diffDays(new Date(), C.parseISO(st.next.date)) <= 7) return '<span class="chip o">Due soon</span>';
+    return '<span class="chip g">Paid up</span>';
+  }
+  function vInsurance() {
+    const S = getS(); const T = new Date(); const ps = policies().map(p => ({ p, st: policyStatus(p, T) }));
+    const live = ps.filter(x => x.st.state !== 'cancelled');
+    const annual = live.reduce((s, x) => s + x.st.annual, 0);
+    const cover = {}; live.forEach(x => { if (+x.p.cover) cover[x.p.type] = (cover[x.p.type] || 0) + +x.p.cover; });
+    const evs = (S.events || []).filter(e => e.type === 'Insurance' || /Insurance premium|Medical insurance/.test(e.subcategory || '') || /insurance|cover|policy/i.test(e.title || ''));
+    const renewSoon = live.filter(x => x.st.renew != null && x.st.renew >= 0 && x.st.renew <= 30);
+    const hasType = (t) => live.some(x => x.p.type === t);
+    return `<div class="hero"><div class="l">Insurance</div><div class="big num">${fmt(annual / 12)}<span class="small" style="opacity:.8"> / month</span></div>
+        <div class="row"><div class="pill"><span>Policies</span><b class="num">${live.length}</b></div><div class="pill"><span>Premiums a year</span><b class="num">${fmt(annual)}</b></div><div class="pill"><span>Unpaid</span><b class="num">${fmt(live.reduce((s, x) => s + x.st.overdue, 0))}</b></div></div></div>
+      <div class="btns" style="margin-bottom:12px"><button class="btn p" data-act="poNew">${ic.plus}Add policy</button></div>
+      ${renewSoon.map(x => alertBox('o', `<b>${esc(x.p.name)}</b> renews ${x.st.renew === 0 ? 'today' : 'in ' + x.st.renew + ' days'} (${dlong(x.p.renewalDate)}). A good time to compare quotes and check the cover still fits.`)).join('')}
+      ${evs.length ? alertBox('i', `Found in your calendar: ${evs.map(e => `<b>${esc(e.title)}</b> (${fmt(e.amount)})`).join(', ')}. <a href="#" data-act="poFromEvents">Turn into policies</a> to track cover, renewals and premium payments in one place.`) : ''}
+      ${Object.keys(cover).length ? `<div class="card"><h3>Your cover</h3>${Object.entries(cover).map(([k, v]) => `<div class="row between small" style="padding:5px 0"><span>${esc(k)}</span><b class="num">${fmt(v)}</b></div>`).join('')}
+        ${!hasType('Medical') || !hasType('Life') ? `<div class="tiny muted" style="margin-top:6px">${!hasType('Medical') ? 'No medical cover recorded. ' : ''}${!hasType('Life') && (S.people || []).some(p => p.relationship === 'Family') ? 'No life cover recorded, and you support family members.' : ''}</div>` : ''}</div>` : ''}
+      <div class="card"><h3>Policies <small>${ps.length}</small></h3>${ps.map(x => `<div class="item" data-act="poOpen" data-id="${x.p.id}"><div class="av" style="background:#6C8EAD">${esc(x.p.type.slice(0, 2))}</div><div class="grow"><div class="t ell">${esc(x.p.name)}</div><div class="d">${esc(x.p.insurer || x.p.type)} · ${fmt(x.p.premium)} ${(PFREQ[x.p.frequency] || PFREQ.monthly)[0].toLowerCase()}${x.st.next ? ' · next ' + dd(x.st.next.date) : ''}</div></div><div class="a">${polChip(x.st)}</div></div>`).join('') || '<div class="empty small">No policies yet. Add your medical, life, motor or education cover.</div>'}</div>`;
+  }
+  function poForm(p) {
+    const e = p || { name: '', insurer: '', type: 'Medical', policyNo: '', cover: '', premium: '', frequency: 'monthly', firstDue: td(), renewalDate: '', matchKeyword: '', beneficiaries: '', note: '' };
+    sheet(p ? 'Edit policy' : 'New policy', `<form data-form="poSave" data-id="${p ? p.id : ''}">
+      <label class="f"><span>Policy name</span><input class="in" name="name" required value="${esc(e.name)}" placeholder="e.g. Family medical cover"></label>
+      <div class="frow"><label class="f"><span>Insurer</span><input class="in" name="insurer" value="${esc(e.insurer)}" placeholder="e.g. Jubilee, Britam, CIC"></label><label class="f"><span>Type</span><select class="in" name="type">${POLICY_TYPES.map(t => `<option ${e.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
+      <div class="frow"><label class="f"><span>Premium (KES)</span><input class="in" name="premium" type="number" min="0" step="any" required value="${esc(e.premium)}"></label><label class="f"><span>Paid</span><select class="in" name="frequency">${Object.entries(PFREQ).map(([k, v]) => `<option value="${k}" ${e.frequency === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label></div>
+      <div class="frow"><label class="f"><span>A premium is due on</span><input class="in" name="firstDue" type="date" required value="${esc(e.firstDue)}"></label><label class="f"><span>Renewal date</span><input class="in" name="renewalDate" type="date" value="${esc(e.renewalDate || '')}"></label></div>
+      <div class="frow"><label class="f"><span>Cover amount (KES)</span><input class="in" name="cover" type="number" min="0" value="${esc(e.cover || '')}"></label><label class="f"><span>Policy number</span><input class="in" name="policyNo" value="${esc(e.policyNo || '')}"></label></div>
+      <label class="f"><span>Name in M-PESA / bank SMS</span><input class="in" name="matchKeyword" value="${esc(e.matchKeyword || '')}" placeholder="e.g. JUBILEE"></label>
+      <label class="f"><span>Who is covered / beneficiaries</span><input class="in" name="beneficiaries" value="${esc(e.beneficiaries || '')}" placeholder="optional"></label>
+      <div class="tiny muted" style="margin:-4px 0 10px">The first due date is any date a premium falls due (past or future). Earlier unpaid premiums from that date show as unpaid until you link or record them.</div>
+      <div class="btns"><button class="btn p" type="submit">Save</button></div></form>`);
+  }
+  function poCandidates(p) {
+    const S = getS(); const linked = new Set(); policies().forEach(x => (x.payments || []).forEach(y => y.txId && linked.add(y.txId)));
+    const keys = (p.matchKeyword || p.insurer || '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+    if (!keys.length) return [];
+    const from = C.dateOnly(C.addMonths(C.parseISO(p.firstDue), -1));
+    return S.transactions.filter(t => C.active(t) && t.direction === 'out' && !linked.has(t.id) && t.date.slice(0, 10) >= from && keys.some(k => String(t.party || '').toUpperCase().includes(k) || String(t.reference || '').toUpperCase().includes(k))).sort((a, b) => a.date < b.date ? 1 : -1);
+  }
+  function poSheet(id) {
+    const p = policies().find(x => x.id === id); if (!p) return closeSheet(); const st = policyStatus(p, new Date());
+    const cand = poCandidates(p);
+    const recent = st.rows.filter(r => r.date <= C.dateOnly(C.addMonths(new Date(), 3))).slice(-8);
+    sheet(p.name, `<div class="row between" style="margin-bottom:8px"><div class="small muted">${esc(p.type)}${p.insurer ? ' · ' + esc(p.insurer) : ''}${p.policyNo ? ' · No. ' + esc(p.policyNo) : ''}</div>${polChip(st)}</div>
+      <div class="kpis" style="margin-bottom:10px">
+        <div class="kpi"><div class="l">Premium</div><div class="v num">${fmt(p.premium)}</div><div class="s">${(PFREQ[p.frequency] || PFREQ.monthly)[0]} · ${fmt(st.annual)} a year</div></div>
+        <div class="kpi"><div class="l">Next due</div><div class="v num">${st.next ? fmt(st.next.amount - st.next.covered) : '—'}</div><div class="s">${st.next ? dlong(st.next.date) : ''}</div></div>
+        <div class="kpi"><div class="l">Cover</div><div class="v num">${+p.cover ? fmt(p.cover) : '—'}</div><div class="s">${p.beneficiaries ? esc(p.beneficiaries) : ''}</div></div>
+        <div class="kpi"><div class="l">Renewal</div><div class="v num" style="font-size:16px">${p.renewalDate ? dd(p.renewalDate, { day: 'numeric', month: 'short', year: 'numeric' }) : '—'}</div><div class="s">${st.renew != null ? (st.renew >= 0 ? 'in ' + st.renew + ' days' : Math.abs(st.renew) + ' days ago') : ''}</div></div></div>
+      ${st.overdue > 0.5 ? alertBox('r', `<b>${fmt(st.overdue)}</b> in premiums unpaid since ${dlong(st.firstOverdue)}. Most policies lapse if premiums stay unpaid past the grace period (often 30 days), so check with ${esc(p.insurer || 'the insurer')}.${cand.length ? ' Some M-PESA payments below may already cover this.' : ''}`) : ''}
+      <div class="btns" style="margin:10px 0">${p.status !== 'cancelled' ? `<button class="btn p" data-act="poPay" data-id="${p.id}">${ic.plus}Record premium</button>` : ''}<button class="btn" data-act="poEdit" data-id="${p.id}">Edit</button></div>
+      ${cand.length ? `<h3 style="margin:12px 0 4px">Matching payments <small class="muted">${cand.length}</small></h3>${cand.slice(0, 8).map(t => `<div class="item" style="cursor:default"><div class="grow"><div class="t ell">${esc(t.party || '')}</div><div class="d">${dlong(t.date)}</div></div><div class="a"><div class="num">${fmt(t.amount)}</div><button class="btn sm" style="margin-top:4px" data-act="poLink" data-id="${p.id}" data-tx="${t.id}">Link</button></div></div>`).join('')}${cand.length > 1 ? `<button class="btn sm" style="margin-top:6px" data-act="poLinkAll" data-id="${p.id}">Link all ${cand.length}</button>` : ''}` : ''}
+      <h3 style="margin:14px 0 4px">Premiums</h3><table class="t"><tbody>${recent.map(r => `<tr><td>${dd(r.date, { day: 'numeric', month: 'short', year: '2-digit' })}</td><td class="num" style="text-align:right">${fmt(r.amount)}</td><td>${r.status === 'paid' ? '<span class="chip g">Paid</span>' : r.status === 'overdue' ? '<span class="chip r">Unpaid</span>' : '<span class="chip">Due</span>'}</td></tr>`).join('')}</tbody></table>
+      <h3 style="margin:14px 0 4px">Payments <small class="muted">${fmt(st.paid)}</small></h3>${st.pays.slice().reverse().slice(0, 12).map(x => `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span>${dlong(x.date)}${x.txId ? ' <span class="chip g">linked</span>' : ''}</span><span><span class="num">${fmt(x.amount)}</span> <a href="#" data-act="poPayDel" data-id="${p.id}" data-p="${x.id}">remove</a></span></div>`).join('') || '<div class="empty small">No payments yet.</div>'}
+      <div class="btns" style="margin-top:14px">${p.status === 'cancelled' ? `<button class="btn" data-act="poStatus" data-id="${p.id}" data-s="active">Reactivate</button>` : `<button class="btn" data-act="poStatus" data-id="${p.id}" data-s="cancelled">Cancelled / lapsed</button>`}<button class="btn d" data-act="poDel" data-id="${p.id}">Delete</button></div>`);
+  }
+
+  // ---------------- Wealth view ----------------
+  function vWealth(Xc) {
+    const tabs = [['savings', 'Savings & investments'], ['insurance', 'Insurance']];
+    return `<div class="chips" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="${U.wtab === k ? 'on' : ''}" data-act="wTab" data-t="${k}">${l}</button>`).join('')}</div>${U.wtab === 'insurance' ? vInsurance() : vSavings()}`;
+  }
+
+  // ---------------- Actions & forms ----------------
+  const A = {
+    moMode: (el) => { U.mode = el.dataset.m; U.idx = 0; render(); },
+    moStep: (el) => { U.idx = Math.max(0, Math.min(11, U.idx + +el.dataset.d)); render(); },
+    moPick: (el) => { U.idx = +el.dataset.i; render(); },
+    moBucket: (el) => { U.open[el.dataset.b] = !U.open[el.dataset.b]; render(); },
+    moTx: (el) => { const ps = periods(12); const p = ps[ps.length - 1 - U.idx]; const c = crunch(p); const cat = c.buckets[el.dataset.b].cats[el.dataset.c]; if (cat) txSheet(el.dataset.c + ' · ' + p.label, cat.ids); },
+    moSaveTx: () => { const ps = periods(12); const p = ps[ps.length - 1 - U.idx]; txSheet('Saved & invested · ' + p.label, crunch(p).saveIds); },
+    wTab: (el) => { U.wtab = el.dataset.t; closeSheet(); X.go('wealth'); },
+    svOpen: (el) => svSheet(getS().accounts.find(a => a.id === el.dataset.id)),
+    svMove: (el) => { const S = getS(); if (!S.accounts.some(isSaveAcc)) return toast('Add a savings or investment account first'); moveSheet(el.dataset.k, el.dataset.id ? S.accounts.find(a => a.id === el.dataset.id) : null); },
+    poNew: () => poForm(null),
+    poEdit: (el) => poForm(policies().find(x => x.id === el.dataset.id)),
+    poOpen: (el) => poSheet(el.dataset.id),
+    poPay: (el) => { const p = policies().find(x => x.id === el.dataset.id); const st = policyStatus(p); const S = getS();
+      sheet('Premium · ' + p.name, `<form data-form="poPay" data-id="${p.id}"><div class="frow"><label class="f"><span>Amount (KES)</span><input class="in" name="amount" type="number" min="1" step="any" required value="${st.overdue > 0.5 ? st.rows.find(r => r.status === 'overdue').amount : p.premium}"></label><label class="f"><span>Date</span><input class="in" name="date" type="date" required value="${td()}"></label></div>
+        <label class="f"><span>Also record it as a transaction</span><select class="in" name="accountId"><option value="">No, it's already in my M-PESA or bank messages</option>${S.accounts.filter(a => !a.archived).map(a => `<option value="${a.id}">Yes, paid from ${esc(a.name)}</option>`).join('')}</select></label>
+        <button class="btn p" type="submit">Save</button></form>`); },
+    poLink: (el) => { const p = policies().find(x => x.id === el.dataset.id); const id = linkPrem(p, el.dataset.tx); persist([id]); render(); poSheet(p.id); },
+    poLinkAll: (el) => { const p = policies().find(x => x.id === el.dataset.id); const ids = poCandidates(p).map(t => linkPrem(p, t.id)); audit('Premiums linked', p.name + ' · ' + ids.length); persist(ids); render(); poSheet(p.id); toast('Linked ' + ids.length); },
+    poPayDel: (el) => { const p = policies().find(x => x.id === el.dataset.id); p.payments = (p.payments || []).filter(x => x.id !== el.dataset.p); persist([]); render(); poSheet(p.id); },
+    poStatus: (el) => { const p = policies().find(x => x.id === el.dataset.id); p.status = el.dataset.s; if (p.status === 'cancelled') p.endDate = td(); else delete p.endDate; audit('Policy ' + p.status, p.name); persist([]); render(); poSheet(p.id); },
+    poDel: (el) => { if (!X.confirmInline(el, 'Tap again to delete')) return; const S = getS(); const p = policies().find(x => x.id === el.dataset.id); S.policies = policies().filter(x => x.id !== p.id); audit('Policy deleted', p.name); persist([]); closeSheet(); render(); },
+    poFromEvents: () => {
+      const S = getS(); const evs = (S.events || []).filter(e => e.type === 'Insurance' || /Insurance premium|Medical insurance/.test(e.subcategory || '') || /insurance|cover|policy/i.test(e.title || ''));
+      evs.forEach(e => { policies().push({ id: uid(), name: e.title, insurer: (e.matchKeyword || '').toLowerCase().replace(/\b\w/g, c => c.toUpperCase()), type: /medic|health/i.test(e.title + ' ' + (e.subcategory || '')) ? 'Medical' : /motor|car/i.test(e.title) ? 'Motor' : /life/i.test(e.title) ? 'Life' : /educ|school/i.test(e.title) ? 'Education' : 'Other', premium: e.amount || 0, frequency: { monthly: 'monthly', quarterly: 'quarterly', yearly: 'annual' }[e.recur] || 'monthly', firstDue: e.date, matchKeyword: e.matchKeyword || '', payments: [], status: 'active', fromEvent: true }); });
+      const ids = new Set(evs.map(e => e.id)); S.events = S.events.filter(e => !ids.has(e.id));
+      // link the premiums already paid
+      const changed = []; policies().filter(p => p.fromEvent).forEach(p => { delete p.fromEvent; poCandidates(p).forEach(t => changed.push(linkPrem(p, t.id))); });
+      audit('Insurance events turned into policies', evs.length + ''); persist(changed); render(); toast('Added ' + evs.length + ' polic' + (evs.length === 1 ? 'y' : 'ies') + ' and linked ' + changed.length + ' past premiums');
+    }
+  };
+  function linkPrem(p, txId) {
+    const t = getS().transactions.find(x => x.id === txId); if (!t) return null;
+    p.payments = p.payments || []; p.payments.push({ id: uid(), txId: t.id });
+    Object.assign(t, p.type === 'Medical' ? { category: 'Health', subcategory: 'Medical insurance' } : { category: 'Financial', subcategory: 'Insurance premium' }, { verified: true, confidence: 1, method: t.method === 'manual' ? 'manual' : 'user' });
+    return t.id;
+  }
+  const F = {
+    svSave: (fd, form) => { const a = getS().accounts.find(x => x.id === form.dataset.id); Object.assign(a, { provider: (fd.get('provider') || '').trim(), rate: +fd.get('rate') || 0, monthlyTarget: +fd.get('monthlyTarget') || 0, saveDay: +fd.get('saveDay') || '', lockedUntil: fd.get('lockedUntil') || '' }); audit('Savings account updated', a.name); persist([]); render(); toast('Saved'); svSheet(a); },
+    svMove: (fd, form) => {
+      const S = getS(); const k = form.dataset.k; const a = S.accounts.find(x => x.id === fd.get('acc')); const amount = C.round2(+fd.get('amount') || 0); if (!a || !amount) return;
+      const base = { id: uid(), source: 'manual', amount, fee: 0, date: fd.get('date') + 'T12:00', verified: true, confidence: 1, method: 'manual', createdAt: new Date().toISOString() };
+      let t;
+      if (k === 'int') t = Object.assign(base, { type: 'manual', direction: 'in', accountId: a.id, party: a.name + ' interest', category: 'Income', subcategory: 'Dividends & interest' });
+      else { const o = fd.get('other'); t = Object.assign(base, { type: 'transfer', direction: 'transfer', accountId: k === 'dep' ? o : a.id, toAccountId: k === 'dep' ? a.id : o, category: 'Transfer', subcategory: 'Between own accounts' }); t.party = (S.accounts.find(x => x.id === t.accountId) || {}).name + ' → ' + (S.accounts.find(x => x.id === t.toAccountId) || {}).name; }
+      S.transactions.push(t); audit(k === 'dep' ? 'Saved' : k === 'wd' ? 'Withdrew' : 'Interest recorded', a.name + ' ' + fmt(amount)); persist([t.id]); render(); svSheet(a); toast('Saved');
+    },
+    poSave: (fd, form) => {
+      const id = form.dataset.id; const p = id ? policies().find(x => x.id === id) : { id: uid(), payments: [], status: 'active' };
+      Object.assign(p, { name: fd.get('name').trim(), insurer: (fd.get('insurer') || '').trim(), type: fd.get('type'), premium: +fd.get('premium') || 0, frequency: fd.get('frequency'), firstDue: fd.get('firstDue'), renewalDate: fd.get('renewalDate') || '', cover: +fd.get('cover') || 0, policyNo: (fd.get('policyNo') || '').trim(), matchKeyword: (fd.get('matchKeyword') || '').trim(), beneficiaries: (fd.get('beneficiaries') || '').trim() });
+      if (!id) policies().push(p); audit(id ? 'Policy edited' : 'Policy added', p.name); persist([]); render(); poSheet(p.id);
+    },
+    poPay: (fd, form) => {
+      const S = getS(); const p = policies().find(x => x.id === form.dataset.id); const amount = C.round2(+fd.get('amount') || 0); if (!amount) return; const date = fd.get('date'); const ids = [];
+      p.payments = p.payments || [];
+      if (fd.get('accountId')) { const t = { id: uid(), type: 'manual', source: 'manual', direction: 'out', amount, fee: 0, date: date + 'T12:00', accountId: fd.get('accountId'), party: p.insurer || p.name, note: p.name + ' premium', verified: true, confidence: 1, method: 'manual', createdAt: new Date().toISOString() }; Object.assign(t, p.type === 'Medical' ? { category: 'Health', subcategory: 'Medical insurance' } : { category: 'Financial', subcategory: 'Insurance premium' }); S.transactions.push(t); ids.push(t.id); p.payments.push({ id: uid(), txId: t.id }); }
+      else p.payments.push({ id: uid(), date, amount });
+      audit('Premium recorded', p.name + ' ' + fmt(amount)); persist(ids); render(); poSheet(p.id); toast('Premium saved');
+    }
+  };
+
+  /** Calendar entries: insurance premiums and savings targets. */
+  function derivedEvents() {
+    const S = getS(); if (!S) return []; const out = []; const T = new Date();
+    (S.policies || []).filter(p => p.status !== 'cancelled').forEach(p => { const st = policyStatus(p, T); st.rows.forEach((r, i) => out.push({ id: 'po_' + p.id + '_' + i, policyId: p.id, title: p.name + ' premium', type: 'Insurance', date: r.date, amount: r.amount, direction: 'out', recur: 'none', reminderDays: 3, paidDates: r.status === 'paid' ? [r.date] : [] })); if (p.renewalDate) out.push({ id: 'po_' + p.id + '_renew', policyId: p.id, title: p.name + ' renewal', type: 'Insurance renewal', date: p.renewalDate, amount: 0, direction: 'out', recur: 'none', reminderDays: 14, paidDates: [] }); });
+    S.accounts.filter(a => isSaveAcc(a) && +a.monthlyTarget > 0 && +a.saveDay > 0).forEach(a => {
+      C.lastMonths(3, T).concat([C.monthKey(C.dateOnly(C.addMonths(T, 1))), C.monthKey(C.dateOnly(C.addMonths(T, 2)))]).forEach(k => {
+        const [f, t] = C.monthRange(k); const d = C.parseISO(f); const date = C.dateOnly(new Date(d.getFullYear(), d.getMonth(), Math.min(+a.saveDay, C.daysInMonth(d))));
+        const done = flows(a, f, t).net >= +a.monthlyTarget - 0.5;
+        out.push({ id: 'sv_' + a.id + '_' + k, accountId: a.id, title: 'Save to ' + a.name, type: 'Savings', date, amount: +a.monthlyTarget, direction: 'out', recur: 'none', reminderDays: 2, paidDates: done ? [date] : [] });
+      });
+    });
+    return out;
+  }
+  function openEvent(id) {
+    const e = derivedEvents().find(x => x.id === id); if (!e) return false;
+    if (e.policyId) { poSheet(e.policyId); return true; }
+    if (e.accountId) { svSheet(getS().accounts.find(a => a.id === e.accountId)); return true; }
+    return false;
+  }
+  function dueSoon() {
+    const S = getS(); if (!S) return 0; const t = C.dateOnly(new Date()); const soon = C.dateOnly(C.addDays(new Date(), 4));
+    // overdue premiums (upcoming ones are already counted through the calendar), and savings due in the next few days
+    return derivedEvents().filter(e => !e.paidDates.length && e.amount > 0 && (e.type === 'Savings' ? e.date >= t && e.date <= soon : e.date < t && e.date >= C.dateOnly(C.addDays(new Date(), -45)))).length;
+  }
+
+  window.FinPlus = { vMonthly, aMonthly, vWealth, A, F, IN: {}, derivedEvents, openEvent, dueSoon };
+})();
 </script>
 </body>
 </html>
