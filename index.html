@@ -2042,6 +2042,28 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   const tm = (iso) => (iso || '').slice(11, 16);
   const clone = (o) => JSON.parse(JSON.stringify(o));
   const CAT_NAMES = Object.keys(C.CATEGORIES);
+  // Built-in categories, kept so user categories can be added and removed cleanly
+  const BASE_CATS = JSON.parse(JSON.stringify(C.CATEGORIES));
+  const BASE_NONSPEND = new Set(C.NON_SPEND);
+  const CUSTOM_COLORS = ['#7A9E7E', '#C47A5A', '#6C8EAD', '#B58DB6', '#D4A84B', '#5E9C9A', '#A3785F', '#8C8C5A', '#C26D84', '#4F7C6B'];
+  /** Merge the user's own categories / subcategories (S.customCategories = { Category: [subs] }) into the live list. */
+  function applyCustomCats(s) {
+    const cc = (s && s.customCategories) || {};
+    [...C.NON_SPEND].forEach(k => { if (!BASE_NONSPEND.has(k)) C.NON_SPEND.delete(k); });
+    ((s && s.settings && s.settings.nonSpendCats) || []).forEach(k => { if (cc[k]) C.NON_SPEND.add(k); });
+    Object.keys(C.CATEGORIES).forEach(k => { if (!BASE_CATS[k]) delete C.CATEGORIES[k]; else C.CATEGORIES[k] = BASE_CATS[k].slice(); });
+    let i = 0;
+    Object.entries(cc).forEach(([cat, subs]) => {
+      if (!C.CATEGORIES[cat]) { C.CATEGORIES[cat] = []; if (!C.CATEGORY_COLORS[cat]) C.CATEGORY_COLORS[cat] = CUSTOM_COLORS[i++ % CUSTOM_COLORS.length]; }
+      (subs || []).forEach(x => { if (x && !C.CATEGORIES[cat].includes(x)) { const o = C.CATEGORIES[cat].indexOf('Other'); if (o >= 0 && BASE_CATS[cat]) C.CATEGORIES[cat].splice(o, 0, x); else C.CATEGORIES[cat].push(x); } });
+      if (!C.CATEGORIES[cat].length) C.CATEGORIES[cat].push('General');
+    });
+    // keep Income / Transfers / Uncategorised-type categories at the end of pickers
+    const keys = Object.keys(C.CATEGORIES); const tail = keys.filter(k => C.NON_SPEND.has(k));
+    CAT_NAMES.length = 0; keys.filter(k => !C.NON_SPEND.has(k)).concat(tail).forEach(k => CAT_NAMES.push(k));
+  }
+  const isCustomCat = (c) => !BASE_CATS[c];
+  const isCustomSub = (c, sub) => !(BASE_CATS[c] || []).includes(sub);
   const color = (c) => C.CATEGORY_COLORS[c] || '#B3A899';
   const initials = (s) => String(s || '?').replace(/[^A-Za-z0-9 ]/g, '').split(' ').filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '•';
 
@@ -2092,6 +2114,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     C.DEFAULT_ENVELOPES.forEach((e, i) => { if (!s.envelopes.some(x => x.id === e.id)) s.envelopes.splice(Math.min(i, s.envelopes.length), 0, clone(e)); });
     s.settings = Object.assign({ tax: Object.assign({}, C.DEFAULT_TAX) }, s.settings);
     s.settings = Object.assign({ name: '', payday: 25, expectedSalary: 0, emergencyMonths: 3, buffer: 1000, autoAllocate: true, allocMin: 1000, currency: 'KES' }, s.settings);
+    s.customCategories = s.customCategories || {};
+    applyCustomCats(s);
     return s;
   }
   function blankState(name) {
@@ -2185,7 +2209,27 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   }
   const dueSoonCount = () => { const t = new Date(); return C.eventInstances(S, t, C.addDays(t, 8)).filter(x => !x.paid && x.ev.direction !== 'in' && C.diffDays(t, C.parseISO(x.date)) <= (x.ev.reminderDays || 2)).length + reviewCount(); };
   const reviewCount = () => S.transactions.filter(t => !t.deleted && C.needsReview(t)).length;
-  function go(v) { U.view = v; closeSheet(); render(); window.scrollTo(0, 0); }
+  // Navigation history so the phone's back button steps back through screens instead of closing the app.
+  const HIST = [];
+  function go(v, fromBack) {
+    if (!fromBack && v !== U.view) { HIST.push({ v: U.view, y: window.scrollY }); if (HIST.length > 40) HIST.shift(); try { history.pushState({ zayo: v }, ''); } catch (e) { } }
+    U.view = v; closeSheet(); render(); window.scrollTo(0, 0);
+  }
+  /** Back: close an open sheet → previous screen → Home. Returns false only on Home (the app then goes to the background). */
+  function back() {
+    if (document.getElementById('scrim')) { closeSheet(); return true; }
+    if (HIST.length) { const h = HIST.pop(); go(h.v, true); window.scrollTo(0, h.y || 0); return true; }
+    if (U.view !== 'overview') { go('overview', true); return true; }
+    return false;
+  }
+  window.zayoBack = back;
+  // Browser / web version: the browser's back button does the same thing
+  try { history.replaceState({ zayo: 'root' }, ''); } catch (e) { }
+  window.addEventListener('popstate', () => {
+    if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) return; // native back is handled by the app
+    if (document.getElementById('scrim')) { closeSheet(); try { history.pushState({ zayo: U.view }, ''); } catch (e) { } return; }
+    if (HIST.length) { const h = HIST.pop(); go(h.v, true); window.scrollTo(0, h.y || 0); }
+  });
 
   // ---------- Sheets ----------
   function sheet(title, body, opts) {
@@ -2861,9 +2905,29 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   function aInsights() { const b = U._beh; chart('chDow', { type: 'bar', data: { labels: b.dow.map(d => d.day), datasets: [{ label: 'Spent', data: b.dow.map(d => d.amount), backgroundColor: b.dow.map((d, i) => i >= 4 ? '#C27B37' : '#1F3D2F'), borderRadius: 6 }] }, options: { scales: { y: axisK, x: { grid: { display: false } } } } }); const c = document.getElementById('chat'); if (c) c.scrollTop = c.scrollHeight; }
 
   // ================= SETTINGS =================
+  function catCard() {
+    const used = {}; S.transactions.forEach(t => { if (t.category) used[t.category] = (used[t.category] || 0) + 1; });
+    return `<div class="card"><h3>Categories <small><a href="#" data-act="catNew">+ New category</a></small></h3>
+      <div class="tiny muted" style="margin-bottom:8px">Add your own categories and subcategories. Tap a category to add a subcategory${Object.keys(S.customCategories || {}).length ? ' or remove ones you made' : ''}.</div>
+      <div class="list">${CAT_NAMES.map(c => { const subs = C.CATEGORIES[c] || []; const mine = subs.filter(x => isCustomSub(c, x)); return `<div class="item" data-act="catEdit" data-c="${esc(c)}" style="cursor:pointer"><span class="dot" style="background:${color(c)};width:10px;height:10px;border-radius:50%;display:inline-block;margin-right:10px;flex:none"></span><div style="flex:1;min-width:0"><div style="font-weight:600">${esc(c)}${isCustomCat(c) ? ' <span class="chip">yours</span>' : ''}</div><div class="tiny muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${subs.map(x => esc(x)).join(' · ')}</div></div><div class="tiny muted">${used[c] ? used[c] + ' tx' : ''}${mine.length && !isCustomCat(c) ? ' · +' + mine.length : ''}</div></div>`; }).join('')}</div></div>`;
+  }
+  function catSheet(cat) {
+    if (!cat) return sheet('New category', `<form data-form="catAdd">
+      <label class="f"><span>Category name</span><input class="in" name="name" required maxlength="40" placeholder="e.g. Pets"></label>
+      <label class="f"><span>Subcategories (separate with commas)</span><input class="in" name="subs" maxlength="300" placeholder="e.g. Food, Vet, Grooming"></label>
+      <label class="check"><input type="checkbox" name="spend" checked> Counts as spending (shows in budgets and distribution)</label>
+      <button class="btn p" type="submit" style="margin-top:10px">Create category</button></form>`);
+    const subs = C.CATEGORIES[cat] || []; const n = S.transactions.filter(t => t.category === cat).length;
+    sheet(cat, `<div class="small muted" style="margin-bottom:8px">${isCustomCat(cat) ? 'Your category' : 'Built-in category'} · ${n} transaction${n === 1 ? '' : 's'}</div>
+      <div class="list" style="margin-bottom:12px">${subs.map(x => `<div class="item"><div style="flex:1">${esc(x)}${isCustomSub(cat, x) ? ' <span class="chip">yours</span>' : ''}</div>${isCustomSub(cat, x) ? `<button class="btn sm" data-act="subDel" data-c="${esc(cat)}" data-s="${esc(x)}">Remove</button>` : ''}</div>`).join('')}</div>
+      <form data-form="subAdd"><input type="hidden" name="cat" value="${esc(cat)}">
+        <div class="frow"><label class="f"><span>New subcategory</span><input class="in" name="sub" required maxlength="40" placeholder="e.g. School transport"></label></div>
+        <button class="btn p" type="submit">Add subcategory</button></form>
+      ${isCustomCat(cat) ? `<div class="sep"></div><button class="btn" data-act="catDel" data-c="${esc(cat)}">Remove “${esc(cat)}”</button><div class="tiny muted" style="margin-top:6px">${n ? n + ' transaction' + (n === 1 ? '' : 's') + ' will move to Other.' : 'No transactions use it.'}</div>` : ''}`);
+  }
   function vSettings() {
     const st = S.settings; const fb = store.mode === 'firebase';
-    return `<div class="grid g2"><div class="card"><h3>Profile & pay</h3><form data-form="settings">
+    return `<div class="grid g2">${catCard()}<div class="card"><h3>Profile & pay</h3><form data-form="settings">
       <label class="f"><span>Your name</span><input class="in" name="name" value="${esc(st.name)}"></label>
       <div class="frow"><label class="f"><span>Payday (day of month)</span><input class="in" name="payday" type="number" min="1" max="31" value="${st.payday}"></label><label class="f"><span>Expected net salary</span><input class="in" name="expectedSalary" type="number" min="0" value="${st.expectedSalary}"></label></div>
       <div class="frow"><label class="f"><span>Emergency fund target (months)</span><input class="in" name="emergencyMonths" type="number" min="1" max="24" value="${st.emergencyMonths}"></label><label class="f"><span>Always keep in reserve (KES)</span><input class="in" name="buffer" type="number" min="0" value="${st.buffer}"></label></div>
@@ -2925,6 +2989,23 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 
   // ---------- Actions ----------
   const A = {
+    catNew: () => catSheet(''),
+    catEdit: (el) => catSheet(el.dataset.c),
+    subDel: (el) => {
+      const c = el.dataset.c, x = el.dataset.s; const cc = S.customCategories;
+      cc[c] = (cc[c] || []).filter(y => y !== x); if (!cc[c].length && !isCustomCat(c)) delete cc[c];
+      const changed = [];
+      S.transactions.forEach(t => { if (t.category === c && t.subcategory === x) { const rest = (C.CATEGORIES[c] || []).filter(y => y !== x); t.subcategory = rest.includes('Other') ? 'Other' : (rest[0] || 'General'); changed.push(t.id); } });
+      applyCustomCats(S); audit('Subcategory removed', c + ' › ' + x); persist(changed); catSheet(c); render(); toast('Removed ' + x);
+    },
+    catDel: (el) => {
+      const c = el.dataset.c; if (!isCustomCat(c)) return;
+      delete S.customCategories[c]; S.settings.nonSpendCats = (S.settings.nonSpendCats || []).filter(k => k !== c); const changed = [];
+      S.transactions.forEach(t => { if (t.category === c) { t.category = 'Other'; t.subcategory = (C.CATEGORIES.Other || [])[0] || ''; changed.push(t.id); } });
+      Object.keys(S.rules || {}).forEach(k => { const r = S.rules[k]; if (r && r.category === c) delete S.rules[k]; });
+      S.envelopes = S.envelopes.filter(e => !(e.custom && e.match.length === 1 && e.match[0][0] === c)); S.envelopes.forEach(e => { e.match = e.match.filter(([x]) => x !== c); });
+      applyCustomCats(S); audit('Category removed', c); persist(changed); closeSheet(); render(); toast('Removed ' + c);
+    },
     nav: (el) => go(el.dataset.v),
     moreNav: () => sheet('More', `<div class="list">${NAV.filter(n => !MOBILE_NAV.includes(n[0])).map(([k, l, i]) => `<div class="item" data-act="nav" data-v="${k}"><div class="av" style="background:#1F3D2F">${i.replace('<svg', '<svg width="18" height="18"')}</div><div class="grow t">${l}</div><span class="muted">›</span></div>`).join('')}</div>`),
     quickAdd: () => sheet('Add', `<div class="list">${[['addTxKind', 'out', 'Expense', 'Cash or card spending'], ['addTxKind', 'in', 'Income', 'Salary, business, freelance…'], ['addTxKind', 'transfer', 'Transfer', 'Between your own accounts'], ['importSms', '', 'Import M-PESA SMS', 'Paste messages from your phone'], ['addEvent', '', 'Calendar event', 'Bill, school fees, birthday…'], ['editGoal', '', 'Goal', 'Something to save for']].map(([a, k, t, d]) => `<div class="item" data-act="${a}" data-k="${k}" data-id=""><div class="av" style="background:#1F3D2F">${ic.plus.replace('<svg', '<svg width="18" height="18"')}</div><div class="grow"><div class="t">${t}</div><div class="d">${d}</div></div></div>`).join('')}</div>`),
@@ -3065,6 +3146,23 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 
   // ---------- Forms ----------
   const F = {
+    catAdd: (fd) => {
+      const name = String(fd.get('name') || '').trim().replace(/\s+/g, ' ').replace(/[›<>]/g, '');
+      if (!name) return; const exists = Object.keys(C.CATEGORIES).find(k => k.toLowerCase() === name.toLowerCase());
+      if (exists) { toast(exists + ' already exists'); catSheet(exists); return; }
+      const subs = [...new Set(String(fd.get('subs') || '').split(',').map(x => x.trim().replace(/[›<>]/g, '')).filter(Boolean))];
+      S.customCategories[name] = subs.length ? subs : ['General'];
+      if (fd.get('spend') !== 'on') { S.settings.nonSpendCats = [...new Set([].concat(S.settings.nonSpendCats || [], [name]))]; }
+      else if (!S.envelopes.some(e => e.match.some(([c]) => c === name))) S.envelopes.push({ id: 'cc_' + C.uid(), name, group: 'Lifestyle', match: [[name, '*']], custom: true });
+      applyCustomCats(S); audit('Category created', name + (subs.length ? ' (' + subs.join(', ') + ')' : '')); persist([]); closeSheet(); render(); toast('Category ' + name + ' created');
+    },
+    subAdd: (fd) => {
+      const c = fd.get('cat'); const x = String(fd.get('sub') || '').trim().replace(/\s+/g, ' ').replace(/[›<>]/g, '');
+      if (!c || !x || !C.CATEGORIES[c]) return;
+      if (C.CATEGORIES[c].some(y => y.toLowerCase() === x.toLowerCase())) { toast(x + ' already exists'); return; }
+      S.customCategories[c] = [].concat(S.customCategories[c] || [], [x]);
+      applyCustomCats(S); audit('Subcategory added', c + ' › ' + x); persist([]); catSheet(c); render(); toast('Added ' + x);
+    },
     savePerson: (fd, form) => {
       S.people = S.people || []; const id = form.dataset.id;
       const p = id ? S.people.find(x => x.id === id) : { id: C.uid(), createdAt: C.dateOnly(new Date()) };
