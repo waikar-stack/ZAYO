@@ -4281,12 +4281,13 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   }
 
   // ---------------- Forms ----------------
-  function loanForm(l, dir) {
-    const S = getS(); const e = l || { direction: dir, name: '', type: dir === 'taken' ? 'Mobile / digital loan' : 'Friend or family', principal: '', interest: dir === 'taken' ? 'flatLoan' : 'none', rate: '', totalRepay: '', fees: '', frequency: 'once', count: 1, startDate: td(), firstDue: C.dateOnly(C.addDays(new Date(), 30)), matchKeyword: '', personId: '', note: '' };
+  function loanForm(l, dir, pre) {
+    const S = getS(); const e = l || Object.assign({ direction: dir, name: '', type: dir === 'taken' ? 'Mobile / digital loan' : 'Friend or family', principal: '', interest: dir === 'taken' ? 'flatLoan' : 'none', rate: '', totalRepay: '', fees: '', frequency: 'once', count: 1, startDate: td(), firstDue: C.dateOnly(C.addDays(new Date(), 30)), matchKeyword: '', personId: '', note: '' }, pre || {});
     const tk = e.direction === 'taken';
     const types = tk ? C.LOAN_TYPES_TAKEN : C.LOAN_TYPES_GIVEN;
     const ppl = (S.people || []).slice().sort((a, b) => a.name < b.name ? -1 : 1);
-    sheet((l ? 'Edit ' : 'New ') + (tk ? 'loan I took' : 'loan I gave'), `<form data-form="lnSave" data-id="${l ? l.id : ''}" data-dir="${e.direction}">
+    sheet((l ? 'Edit ' : 'New ') + (tk ? 'loan I took' : 'loan I gave'), `<form data-form="lnSave" data-id="${l ? l.id : ''}" data-dir="${e.direction}" data-tx="${!l && e.fromTx ? e.fromTx : ''}">
+      ${!l && e.fromTx ? alertBox('i', `This ${tk ? 'money you received' : 'payment'} will be linked as the start of the loan, so it isn't counted as ${tk ? 'income' : 'spending'}.`) : ''}
       <label class="f"><span>${tk ? 'Lender' : 'Borrower'}</span><input class="in" name="name" required value="${esc(e.name)}" placeholder="${tk ? 'e.g. KCB, Stima Sacco, Tala, Mum' : 'e.g. Brian Otieno'}"></label>
       <div class="frow"><label class="f"><span>Type</span><select class="in" name="type">${types.map(t => `<option ${e.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label class="f"><span>Person (optional)</span><select class="in" name="personId"><option value="">—</option>${ppl.map(p => `<option value="${p.id}" ${e.personId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>
@@ -4440,7 +4441,9 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
       if (l.personId && !l.matchKeyword) { const p = (getS().people || []).find(y => y.id === l.personId); if (p && p.keys && p.keys.length) l.matchKeyword = p.keys.join(', '); }
       if (!id) loans().push(l);
       audit(id ? 'Loan edited' : 'Loan added', who(l) + ' · ' + fmt(l.principal));
-      persist([]); render();
+      const fromTx = !id && form.dataset.tx ? linkTx(l, form.dataset.tx, 'disb') : null;
+      persist(fromTx ? [fromTx] : []); render();
+      if (fromTx) { detail(l.id); return toast('Loan created and linked to the payment'); }
       const c = candidates(l);
       if (!id && (c.disb.length || c.reps.length)) { findSheet(l); toast('Saved. These transactions look like they belong to this loan.'); } else detail(l.id);
     },
@@ -4481,7 +4484,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     return C.loanInstalments(S, C.addDays(T, -3650), T, T).filter(x => isTaken(x.loan) && x.remaining > 0.5 && x.row.date < C.dateOnly(T)).length;
   }
 
-  window.FinLoans = { view, after, A, F, IN, derivedEvents, dueSoon, open: (id) => detail(id), tab: (t) => { U.tab = t; }, candidates, link: linkTx };
+  window.FinLoans = { view, after, A, F, IN, derivedEvents, dueSoon, open: (id) => detail(id), tab: (t) => { U.tab = t; }, candidates, link: linkTx, newFromTx: (dir, pre) => loanForm(null, dir, pre) };
 })();
 </script>
 <script>
@@ -4612,6 +4615,12 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     });
     return { dep: C.round2(dep), wd: C.round2(wd), growth: C.round2(growth), net: C.round2(dep - wd) };
   }
+  /** Totals since the account's start date: money paid in, withdrawn and interest/growth. */
+  function sinceStart(a) {
+    const start = a.startDate || a.openingDate || ''; const f = flows(a, start || '0000-01-01', '9999-12-31');
+    const months = start ? Math.max(1, Math.round(C.diffDays(C.parseISO(start), new Date()) / 30.44)) : 0;
+    return Object.assign(f, { start, months, perMonth: months ? f.net / months : 0 });
+  }
   function vSavings() {
     const S = getS(); const accs = S.accounts.filter(isSaveAcc); const today = new Date();
     const [mf, mt] = C.monthRange(C.monthKey(td()));
@@ -4623,29 +4632,48 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     return `<div class="hero"><div class="l">Savings & investments</div><div class="big num">${fmt(total + holdings.reduce((s, h) => s + (+h.currentValue || 0), 0))}</div>
         <div class="row"><div class="pill"><span>Added this month</span><b class="num">${fmt(thisMonth)}</b></div><div class="pill"><span>Monthly target</span><b class="num">${target ? fmt(target) : '—'}</b></div><div class="pill"><span>Est. yearly interest</span><b class="num">${yearInt ? fmt(yearInt) : '—'}</b></div></div>
         ${target ? `<div style="margin-top:10px">${barHtml(Math.max(0, thisMonth) / target, '')}<div class="tiny" style="opacity:.8;margin-top:4px">${pct(Math.max(0, thisMonth) / target)} of this month's savings target</div></div>` : ''}</div>
-      <div class="btns" style="margin-bottom:12px"><button class="btn p" data-act="svMove" data-k="dep" data-id="">${ic.down}Save money</button><button class="btn" data-act="editAcc" data-id="">${ic.plus}Add savings or investment account</button></div>
+      <div class="btns" style="margin-bottom:12px"><button class="btn p" data-act="svMove" data-k="dep" data-id="">${ic.down}Save money</button><button class="btn" data-act="svNew">${ic.plus}Add savings or investment account</button></div>
       ${window.FinLinks ? window.FinLinks.suggestCard('savings') : ''}
       ${rows.length ? '' : alertBox('i', 'Add your M-Shwari, SACCO, money market fund, fixed deposit or T-bill as an account of type “Savings account” or “Investment account”.')}
       ${rows.map(x => { const a = x.a; const tgt = +a.monthlyTarget || 0; const maxH = Math.max(1, ...x.hist.map(Math.abs));
         return `<div class="card" data-act="svOpen" data-id="${a.id}" style="cursor:pointer"><div class="row between"><div><h3 style="margin:0">${esc(a.name)}</h3><div class="tiny muted">${a.type === 'investment' ? 'Investment' : 'Savings'}${a.provider ? ' · ' + esc(a.provider) : ''}${a.rate ? ' · ' + a.rate + '% a year' : ''}${a.lockedUntil ? ' · locked until ' + dd(a.lockedUntil, { day: 'numeric', month: 'short', year: 'numeric' }) : ''}</div></div><div style="text-align:right"><div class="num" style="font-size:18px"><b>${fmt(x.bal)}</b></div>${a.rate ? `<div class="tiny muted">≈ ${fmt(x.bal * a.rate / 1200)}/month interest</div>` : ''}</div></div>
           ${tgt ? `<div style="margin-top:8px">${barHtml(Math.max(0, x.m.net) / tgt, x.m.net >= tgt ? '' : 'o')}<div class="tiny muted">${fmt(Math.max(0, x.m.net))} of ${fmt(tgt)} this month${x.m.net >= tgt ? ' ✓' : ' · ' + fmt(tgt - Math.max(0, x.m.net)) + ' to go'}${a.saveDay ? ' · due on the ' + a.saveDay + ordinal(a.saveDay) : ''}</div></div>` : `<div class="tiny muted" style="margin-top:6px">This month: ${x.m.net >= 0 ? '+' : ''}${fmt(x.m.net)} · <a href="#" data-act="svOpen" data-id="${a.id}">set a monthly target</a></div>`}
           <div class="row" style="gap:4px;align-items:flex-end;height:36px;margin-top:8px">${x.hist.map((v, i) => `<div title="${fmt(v)}" style="flex:1;height:${Math.max(2, Math.abs(v) / maxH * 34)}px;background:${v >= 0 ? '#6E9B7E' : '#B5483D'};border-radius:3px;opacity:${i === 5 ? 1 : .6}"></div>`).join('')}</div>
-          <div class="tiny muted">Money in, less withdrawals, last 6 months</div></div>`; }).join('')}
+          <div class="tiny muted">Money in, less withdrawals, last 6 months</div>
+          ${(() => { const z = sinceStart(a); return `<div class="row between small" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)"><span class="muted">${z.start ? 'Paid in since ' + dd(z.start, { month: 'short', year: 'numeric' }) : 'Paid in (all time)'}</span><b class="num">${fmt(z.dep)}</b></div>${z.wd || z.growth ? `<div class="tiny muted" style="text-align:right">${z.wd ? 'withdrawn ' + fmt(z.wd) : ''}${z.wd && z.growth ? ' · ' : ''}${z.growth ? 'interest ' + fmt(z.growth) : ''}</div>` : ''}`; })()}</div>`; }).join('')}
       ${holdings.length ? `<div class="card"><h3>Other holdings <small><a href="#" data-act="nav" data-v="markets">Portfolio</a></small></h3>${holdings.map(h => `<div class="row between small" style="padding:5px 0"><span>${esc(h.name)}</span><span class="num">${fmt(+h.currentValue || 0)}</span></div>`).join('')}</div>` : ''}`;
   }
   const ordinal = (n) => { n = +n; return (n % 100 >= 11 && n % 100 <= 13) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'); };
   function svSheet(a) {
     const S = getS(); const bal = C.accountBalance(S, a);
-    const moves = S.transactions.filter(t => C.active(t) && (t.accountId === a.id || t.toAccountId === a.id)).sort((x, y) => x.date < y.date ? 1 : -1).slice(0, 15);
+    const allMoves = S.transactions.filter(t => C.active(t) && (t.accountId === a.id || t.toAccountId === a.id)).sort((x, y) => x.date < y.date ? 1 : -1);
+    const moves = U.svAll ? allMoves : allMoves.slice(0, 15);
+    const z = sinceStart(a); const yrs = {};
+    allMoves.forEach(t => { if (z.start && t.date < z.start) return; const inn = t.toAccountId === a.id || (t.accountId === a.id && t.direction === 'in' && t.category !== 'Income'); if (inn) { const y = t.date.slice(0, 4); yrs[y] = (yrs[y] || 0) + t.amount; } });
     sheet(a.name, `<div class="row between" style="margin-bottom:10px"><div class="small muted">${a.type === 'investment' ? 'Investment account' : 'Savings account'}</div><b class="num" style="font-size:20px">${fmt(bal)}</b></div>
       <div class="btns" style="margin-bottom:12px"><button class="btn p" data-act="svMove" data-k="dep" data-id="${a.id}">${ic.down}Add money</button><button class="btn" data-act="svMove" data-k="wd" data-id="${a.id}">${ic.up}Withdraw</button><button class="btn" data-act="svMove" data-k="int" data-id="${a.id}">${ic.trend}Interest / growth</button></div>
+      <div class="card" style="box-shadow:none;background:var(--cream);margin:0 0 12px"><div class="tiny muted">Paid to date${z.start ? ' · since ' + dlong(z.start) : ''}</div><div class="num" style="font-size:22px"><b>${fmt(z.dep)}</b></div>
+        <div class="row" style="gap:14px;flex-wrap:wrap;margin-top:4px"><span class="small">Withdrawn <b class="num">${fmt(z.wd)}</b></span><span class="small">Interest / growth <b class="num pos">${fmt(z.growth)}</b></span>${z.months ? `<span class="small">≈ <b class="num">${fmt(z.perMonth)}</b> a month over ${z.months} month${z.months === 1 ? '' : 's'}</span>` : ''}</div>
+        ${Object.keys(yrs).length ? `<div class="tiny muted" style="margin-top:6px">${Object.entries(yrs).sort().map(([y, v]) => y + ': ' + fmt(v)).join(' · ')}</div>` : ''}
+        ${!z.start ? '<div class="tiny muted" style="margin-top:6px">Add the start date below to count from when you started saving here.</div>' : ''}</div>
       <form data-form="svSave" data-id="${a.id}">
+        <label class="f"><span>Started saving here on</span><input class="in" name="startDate" type="date" value="${esc(a.startDate || a.openingDate || '')}"></label>
         <div class="frow"><label class="f"><span>Provider</span><input class="in" name="provider" value="${esc(a.provider || '')}" placeholder="e.g. Stima Sacco, CIC, Equity"></label><label class="f"><span>Interest / return % a year</span><input class="in" name="rate" type="number" min="0" step="any" value="${esc(a.rate || '')}"></label></div>
         <div class="frow"><label class="f"><span>Monthly saving target (KES)</span><input class="in" name="monthlyTarget" type="number" min="0" value="${esc(a.monthlyTarget || '')}"></label><label class="f"><span>Save on day of month</span><input class="in" name="saveDay" type="number" min="1" max="31" value="${esc(a.saveDay || '')}" placeholder="optional"></label></div>
         <label class="f"><span>Locked until (fixed deposits, T-bills)</span><input class="in" name="lockedUntil" type="date" value="${esc(a.lockedUntil || '')}"></label>
         <div class="btns"><button class="btn" type="submit">Save details</button><button class="btn ghost" type="button" data-act="editAcc" data-id="${a.id}">Account settings</button></div></form>
       <div class="tiny muted" style="margin:6px 0 12px">With a target and a day, ZAYO puts the saving on your calendar and reminds you.</div>
-      <h3 style="margin:8px 0 4px">Recent movements</h3>${moves.map(t => { const inn = t.toAccountId === a.id || (t.accountId === a.id && t.direction === 'in'); return `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span class="ell">${esc(t.party || t.note || '')} <span class="tiny muted">${dd(t.date)}</span></span><span class="num ${inn ? 'pos' : ''}">${inn ? '+' : '-'}${fmt(t.amount).replace('KES ', '')}</span></div>`; }).join('') || '<div class="empty small">No movements yet.</div>'}`);
+      <h3 style="margin:8px 0 4px">${U.svAll ? 'All movements' : 'Recent movements'} <small class="muted">${allMoves.length > 15 ? `<a href="#" data-act="svAll" data-id="${a.id}">${U.svAll ? 'Show recent' : 'Show all ' + allMoves.length}</a>` : ''}</small></h3>${moves.map(t => { const inn = t.toAccountId === a.id || (t.accountId === a.id && t.direction === 'in'); return `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span class="ell">${esc(t.party || t.note || '')} <span class="tiny muted">${dd(t.date)}</span></span><span class="num ${inn ? 'pos' : ''}">${inn ? '+' : '-'}${fmt(t.amount).replace('KES ', '')}</span></div>`; }).join('') || '<div class="empty small">No movements yet.</div>'}`);
+  }
+  function svNewForm(pre) {
+    const e = Object.assign({ name: '', type: 'savings', provider: '', startDate: td(), opening: '' }, pre || {});
+    sheet('New savings or investment account', `<form data-form="svNew" data-tx="${e.fromTx || ''}">
+      ${e.fromTx ? alertBox('i', 'This payment will be moved into the new account, so it counts as saving instead of spending.') : ''}
+      <label class="f"><span>Account name</span><input class="in" name="name" required value="${esc(e.name)}" placeholder="e.g. Stima Sacco deposits, CIC money market"></label>
+      <div class="frow"><label class="f"><span>Type</span><select class="in" name="type"><option value="savings" ${e.type === 'savings' ? 'selected' : ''}>Savings</option><option value="investment" ${e.type === 'investment' ? 'selected' : ''}>Investment</option></select></label><label class="f"><span>Provider</span><input class="in" name="provider" value="${esc(e.provider)}"></label></div>
+      <div class="frow"><label class="f"><span>Started saving here on</span><input class="in" name="startDate" type="date" value="${esc(e.startDate)}"></label><label class="f"><span>Balance before that (KES)</span><input class="in" name="opening" type="number" min="0" step="any" value="${esc(e.opening)}" placeholder="0"></label></div>
+      ${e.fromTx && e.party ? `<label class="small" style="display:flex;gap:8px;align-items:center;margin:4px 0 12px"><input type="checkbox" name="remember" checked> Treat future payments to “${esc(e.party)}” as saving into this account</label>` : ''}
+      <button class="btn p" type="submit">Create account</button></form>`);
   }
   function moveSheet(k, a) {
     const S = getS(); const liquid = S.accounts.filter(x => !x.archived && C.LIQUID_TYPES.has(x.type)); const saves = S.accounts.filter(isSaveAcc);
@@ -4668,7 +4696,10 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   }
   function policyStatus(p, today) {
     today = today || new Date(); const t = C.dateOnly(today);
-    const step = (PFREQ[p.frequency] || PFREQ.monthly)[1]; const first = C.parseISO(p.firstDue || p.startDate);
+    const step = (PFREQ[p.frequency] || PFREQ.monthly)[1];
+    // premiums follow the "due on" date's rhythm, starting from when the cover started
+    const start = p.startDate || p.firstDue; let first = C.parseISO(p.firstDue || p.startDate);
+    if (start) { const sd = C.parseISO(start); let g = 0; while (C.addMonths(first, -step) >= sd && g++ < 600) first = C.addMonths(first, -step); g = 0; while (first < sd && g++ < 600) first = C.addMonths(first, step); }
     const end = p.status === 'cancelled' ? (p.endDate || t) : C.dateOnly(C.addMonths(today, 13));
     const dues = []; for (let i = 0; i < 600; i++) { const d = C.dateOnly(C.addMonths(first, step * i)); if (d > end) break; dues.push(d); }
     const pays = premiumPays(p); const paid = pays.reduce((s, x) => s + x.amount, 0); const prem = +p.premium || 0;
@@ -4677,7 +4708,9 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     const renew = p.renewalDate ? C.diffDays(today, C.parseISO(p.renewalDate)) : null;
     const annual = prem * 12 / step;
     let state = p.status === 'cancelled' ? 'cancelled' : overdue.length ? 'overdue' : 'ok';
-    return { rows, pays, paid, overdue: overdue.reduce((s, r) => s + r.amount - r.covered, 0), firstOverdue: overdue[0] ? overdue[0].date : null, next, renew, annual, state, monthly: annual / 12 };
+    const dueToDate = rows.filter(r => r.date <= t).reduce((s, r) => s + r.amount, 0);
+    const paidCount = rows.filter(r => r.status === 'paid').length;
+    return { start: p.startDate || p.firstDue, dueToDate, paidCount, rows, pays, paid, overdue: overdue.reduce((s, r) => s + r.amount - r.covered, 0), firstOverdue: overdue[0] ? overdue[0].date : null, next, renew, annual, state, monthly: annual / 12 };
   }
   function polChip(st) {
     if (st.state === 'cancelled') return '<span class="chip">Cancelled</span>';
@@ -4701,43 +4734,51 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
       ${evs.length ? alertBox('i', `Found in your calendar: ${evs.map(e => `<b>${esc(e.title)}</b> (${fmt(e.amount)})`).join(', ')}. <a href="#" data-act="poFromEvents">Turn into policies</a> to track cover, renewals and premium payments in one place.`) : ''}
       ${Object.keys(cover).length ? `<div class="card"><h3>Your cover</h3>${Object.entries(cover).map(([k, v]) => `<div class="row between small" style="padding:5px 0"><span>${esc(k)}</span><b class="num">${fmt(v)}</b></div>`).join('')}
         ${!hasType('Medical') || !hasType('Life') ? `<div class="tiny muted" style="margin-top:6px">${!hasType('Medical') ? 'No medical cover recorded. ' : ''}${!hasType('Life') && (S.people || []).some(p => p.relationship === 'Family') ? 'No life cover recorded, and you support family members.' : ''}</div>` : ''}</div>` : ''}
-      <div class="card"><h3>Policies <small>${ps.length}</small></h3>${ps.map(x => `<div class="item" data-act="poOpen" data-id="${x.p.id}"><div class="av" style="background:#6C8EAD">${esc(x.p.type.slice(0, 2))}</div><div class="grow"><div class="t ell">${esc(x.p.name)}</div><div class="d">${esc(x.p.insurer || x.p.type)} · ${fmt(x.p.premium)} ${(PFREQ[x.p.frequency] || PFREQ.monthly)[0].toLowerCase()}${x.st.next ? ' · next ' + dd(x.st.next.date) : ''}</div></div><div class="a">${polChip(x.st)}</div></div>`).join('') || '<div class="empty small">No policies yet. Add your medical, life, motor or education cover.</div>'}</div>`;
+      <div class="card"><h3>Policies <small>${ps.length}</small></h3>${ps.map(x => `<div class="item" data-act="poOpen" data-id="${x.p.id}"><div class="av" style="background:#6C8EAD">${esc(x.p.type.slice(0, 2))}</div><div class="grow"><div class="t ell">${esc(x.p.name)}</div><div class="d">${esc(x.p.insurer || x.p.type)} · ${fmt(x.p.premium)} ${(PFREQ[x.p.frequency] || PFREQ.monthly)[0].toLowerCase()} · paid ${fmt(x.st.paid)} since ${dd(x.st.start, { month: 'short', year: 'numeric' })}${x.st.next ? ' · next ' + dd(x.st.next.date) : ''}</div></div><div class="a">${polChip(x.st)}</div></div>`).join('') || '<div class="empty small">No policies yet. Add your medical, life, motor or education cover.</div>'}</div>`;
   }
-  function poForm(p) {
-    const e = p || { name: '', insurer: '', type: 'Medical', policyNo: '', cover: '', premium: '', frequency: 'monthly', firstDue: td(), renewalDate: '', matchKeyword: '', beneficiaries: '', note: '' };
-    sheet(p ? 'Edit policy' : 'New policy', `<form data-form="poSave" data-id="${p ? p.id : ''}">
+  function poForm(p, pre) {
+    const e = p || Object.assign({ name: '', insurer: '', type: 'Medical', policyNo: '', cover: '', premium: '', frequency: 'monthly', startDate: td(), firstDue: td(), renewalDate: '', matchKeyword: '', beneficiaries: '', note: '' }, pre || {});
+    sheet(p ? 'Edit policy' : 'New policy', `<form data-form="poSave" data-id="${p ? p.id : ''}" data-tx="${!p && e.fromTx ? e.fromTx : ''}">
+      ${!p && e.fromTx ? alertBox('i', 'This payment will be linked as a premium for the new policy.') : ''}
       <label class="f"><span>Policy name</span><input class="in" name="name" required value="${esc(e.name)}" placeholder="e.g. Family medical cover"></label>
       <div class="frow"><label class="f"><span>Insurer</span><input class="in" name="insurer" value="${esc(e.insurer)}" placeholder="e.g. Jubilee, Britam, CIC"></label><label class="f"><span>Type</span><select class="in" name="type">${POLICY_TYPES.map(t => `<option ${e.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
       <div class="frow"><label class="f"><span>Premium (KES)</span><input class="in" name="premium" type="number" min="0" step="any" required value="${esc(e.premium)}"></label><label class="f"><span>Paid</span><select class="in" name="frequency">${Object.entries(PFREQ).map(([k, v]) => `<option value="${k}" ${e.frequency === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label></div>
-      <div class="frow"><label class="f"><span>A premium is due on</span><input class="in" name="firstDue" type="date" required value="${esc(e.firstDue)}"></label><label class="f"><span>Renewal date</span><input class="in" name="renewalDate" type="date" value="${esc(e.renewalDate || '')}"></label></div>
+      <div class="frow"><label class="f"><span>Cover started on</span><input class="in" name="startDate" type="date" required value="${esc(e.startDate || e.firstDue)}"></label><label class="f"><span>A premium is due on</span><input class="in" name="firstDue" type="date" required value="${esc(e.firstDue)}"></label></div>
+      <div class="frow"><label class="f"><span>Renewal date</span><input class="in" name="renewalDate" type="date" value="${esc(e.renewalDate || '')}"></label></div>
       <div class="frow"><label class="f"><span>Cover amount (KES)</span><input class="in" name="cover" type="number" min="0" value="${esc(e.cover || '')}"></label><label class="f"><span>Policy number</span><input class="in" name="policyNo" value="${esc(e.policyNo || '')}"></label></div>
       <label class="f"><span>Name in M-PESA / bank SMS</span><input class="in" name="matchKeyword" value="${esc(e.matchKeyword || '')}" placeholder="e.g. JUBILEE"></label>
       <label class="f"><span>Who is covered / beneficiaries</span><input class="in" name="beneficiaries" value="${esc(e.beneficiaries || '')}" placeholder="optional"></label>
-      <div class="tiny muted" style="margin:-4px 0 10px">The first due date is any date a premium falls due (past or future). Earlier unpaid premiums from that date show as unpaid until you link or record them.</div>
+      <div class="tiny muted" style="margin:-4px 0 10px">“A premium is due on” is any date a premium falls due; ZAYO repeats it from the start date. Premiums since the start that aren't linked or recorded show as unpaid.</div>
       <div class="btns"><button class="btn p" type="submit">Save</button></div></form>`);
   }
   function poCandidates(p) {
     const S = getS(); const linked = new Set(); policies().forEach(x => (x.payments || []).forEach(y => y.txId && linked.add(y.txId)));
     const keys = (p.matchKeyword || p.insurer || '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
     if (!keys.length) return [];
-    const from = C.dateOnly(C.addMonths(C.parseISO(p.firstDue), -1));
+    const from = C.dateOnly(C.addMonths(C.parseISO([p.startDate, p.firstDue].filter(Boolean).sort()[0]), -1));
     return S.transactions.filter(t => C.active(t) && t.direction === 'out' && !linked.has(t.id) && t.date.slice(0, 10) >= from && keys.some(k => String(t.party || '').toUpperCase().includes(k) || String(t.reference || '').toUpperCase().includes(k))).sort((a, b) => a.date < b.date ? 1 : -1);
   }
   function poSheet(id) {
     const p = policies().find(x => x.id === id); if (!p) return closeSheet(); const st = policyStatus(p, new Date());
     const cand = poCandidates(p);
-    const recent = st.rows.filter(r => r.date <= C.dateOnly(C.addMonths(new Date(), 3))).slice(-8);
+    const shown = st.rows.filter(r => r.date <= C.dateOnly(C.addMonths(new Date(), 3)));
+    const recent = U.poAll ? shown.slice().reverse() : shown.slice(-8).reverse();
+    const years = {}; st.pays.forEach(x => { const y = x.date.slice(0, 4); years[y] = (years[y] || 0) + x.amount; });
     sheet(p.name, `<div class="row between" style="margin-bottom:8px"><div class="small muted">${esc(p.type)}${p.insurer ? ' · ' + esc(p.insurer) : ''}${p.policyNo ? ' · No. ' + esc(p.policyNo) : ''}</div>${polChip(st)}</div>
       <div class="kpis" style="margin-bottom:10px">
         <div class="kpi"><div class="l">Premium</div><div class="v num">${fmt(p.premium)}</div><div class="s">${(PFREQ[p.frequency] || PFREQ.monthly)[0]} · ${fmt(st.annual)} a year</div></div>
         <div class="kpi"><div class="l">Next due</div><div class="v num">${st.next ? fmt(st.next.amount - st.next.covered) : '—'}</div><div class="s">${st.next ? dlong(st.next.date) : ''}</div></div>
         <div class="kpi"><div class="l">Cover</div><div class="v num">${+p.cover ? fmt(p.cover) : '—'}</div><div class="s">${p.beneficiaries ? esc(p.beneficiaries) : ''}</div></div>
         <div class="kpi"><div class="l">Renewal</div><div class="v num" style="font-size:16px">${p.renewalDate ? dd(p.renewalDate, { day: 'numeric', month: 'short', year: 'numeric' }) : '—'}</div><div class="s">${st.renew != null ? (st.renew >= 0 ? 'in ' + st.renew + ' days' : Math.abs(st.renew) + ' days ago') : ''}</div></div></div>
+      <div class="card" style="box-shadow:none;background:var(--cream);margin:0 0 10px"><div class="row between"><div><div class="tiny muted">Paid to date · since ${dlong(st.start)}</div><div class="num" style="font-size:22px"><b>${fmt(st.paid)}</b></div><div class="tiny muted">${st.pays.length} payment${st.pays.length === 1 ? '' : 's'} · ${st.paidCount} premium${st.paidCount === 1 ? '' : 's'} covered</div></div>
+        <div style="text-align:right"><div class="tiny muted">Due so far</div><div class="num"><b>${fmt(st.dueToDate)}</b></div><div class="tiny ${st.paid >= st.dueToDate - 0.5 ? 'pos' : 'neg'}">${st.paid >= st.dueToDate - 0.5 ? (st.paid - st.dueToDate > 0.5 ? fmt(st.paid - st.dueToDate) + ' paid ahead' : 'fully paid') : fmt(st.dueToDate - st.paid) + ' behind'}</div></div></div>
+        ${barHtml(st.dueToDate ? Math.min(1, st.paid / st.dueToDate) : 1, st.paid >= st.dueToDate - 0.5 ? '' : 'r')}
+        ${Object.keys(years).length > 1 ? `<div class="tiny muted" style="margin-top:6px">${Object.entries(years).sort().map(([y, v]) => y + ': ' + fmt(v)).join(' · ')}</div>` : ''}</div>
       ${st.overdue > 0.5 ? alertBox('r', `<b>${fmt(st.overdue)}</b> in premiums unpaid since ${dlong(st.firstOverdue)}. Most policies lapse if premiums stay unpaid past the grace period (often 30 days), so check with ${esc(p.insurer || 'the insurer')}.${cand.length ? ' Some M-PESA payments below may already cover this.' : ''}`) : ''}
       <div class="btns" style="margin:10px 0">${p.status !== 'cancelled' ? `<button class="btn p" data-act="poPay" data-id="${p.id}">${ic.plus}Record premium</button>` : ''}<button class="btn" data-act="poEdit" data-id="${p.id}">Edit</button></div>
       ${cand.length ? `<h3 style="margin:12px 0 4px">Matching payments <small class="muted">${cand.length}</small></h3>${cand.slice(0, 8).map(t => `<div class="item" style="cursor:default"><div class="grow"><div class="t ell">${esc(t.party || '')}</div><div class="d">${dlong(t.date)}</div></div><div class="a"><div class="num">${fmt(t.amount)}</div><button class="btn sm" style="margin-top:4px" data-act="poLink" data-id="${p.id}" data-tx="${t.id}">Link</button></div></div>`).join('')}${cand.length > 1 ? `<button class="btn sm" style="margin-top:6px" data-act="poLinkAll" data-id="${p.id}">Link all ${cand.length}</button>` : ''}` : ''}
-      <h3 style="margin:14px 0 4px">Premiums</h3><table class="t"><tbody>${recent.map(r => `<tr><td>${dd(r.date, { day: 'numeric', month: 'short', year: '2-digit' })}</td><td class="num" style="text-align:right">${fmt(r.amount)}</td><td>${r.status === 'paid' ? '<span class="chip g">Paid</span>' : r.status === 'overdue' ? '<span class="chip r">Unpaid</span>' : '<span class="chip">Due</span>'}</td></tr>`).join('')}</tbody></table>
-      <h3 style="margin:14px 0 4px">Payments <small class="muted">${fmt(st.paid)}</small></h3>${st.pays.slice().reverse().slice(0, 12).map(x => `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span>${dlong(x.date)}${x.txId ? ' <span class="chip g">linked</span>' : ''}</span><span><span class="num">${fmt(x.amount)}</span> <a href="#" data-act="poPayDel" data-id="${p.id}" data-p="${x.id}">remove</a></span></div>`).join('') || '<div class="empty small">No payments yet.</div>'}
+      <h3 style="margin:14px 0 4px">Premiums <small class="muted">${shown.length > 8 ? `<a href="#" data-act="poAll" data-id="${p.id}">${U.poAll ? 'Show recent' : 'Show all ' + shown.length}</a>` : ''}</small></h3><table class="t"><tbody>${recent.map(r => `<tr><td>${dd(r.date, { day: 'numeric', month: 'short', year: '2-digit' })}</td><td class="num" style="text-align:right">${fmt(r.amount)}</td><td>${r.status === 'paid' ? '<span class="chip g">Paid</span>' : r.status === 'overdue' ? '<span class="chip r">Unpaid</span>' : '<span class="chip">Due</span>'}</td></tr>`).join('')}</tbody></table>
+      <h3 style="margin:14px 0 4px">Payments <small class="muted">${fmt(st.paid)}</small></h3>${st.pays.slice().reverse().map(x => `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span>${dlong(x.date)}${x.txId ? ' <span class="chip g">linked</span>' : ''}</span><span><span class="num">${fmt(x.amount)}</span> <a href="#" data-act="poPayDel" data-id="${p.id}" data-p="${x.id}">remove</a></span></div>`).join('') || '<div class="empty small">No payments yet.</div>'}
       <div class="btns" style="margin-top:14px">${p.status === 'cancelled' ? `<button class="btn" data-act="poStatus" data-id="${p.id}" data-s="active">Reactivate</button>` : `<button class="btn" data-act="poStatus" data-id="${p.id}" data-s="cancelled">Cancelled / lapsed</button>`}<button class="btn d" data-act="poDel" data-id="${p.id}">Delete</button></div>`);
   }
 
@@ -4759,6 +4800,9 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     svOpen: (el) => svSheet(getS().accounts.find(a => a.id === el.dataset.id)),
     svMove: (el) => { const S = getS(); if (!S.accounts.some(isSaveAcc)) return toast('Add a savings or investment account first'); moveSheet(el.dataset.k, el.dataset.id ? S.accounts.find(a => a.id === el.dataset.id) : null); },
     poNew: () => poForm(null),
+    poAll: (el) => { U.poAll = !U.poAll; poSheet(el.dataset.id); },
+    svAll: (el) => { U.svAll = !U.svAll; svSheet(getS().accounts.find(a => a.id === el.dataset.id)); },
+    svNew: () => svNewForm(),
     poEdit: (el) => poForm(policies().find(x => x.id === el.dataset.id)),
     poOpen: (el) => poSheet(el.dataset.id),
     poPay: (el) => { const p = policies().find(x => x.id === el.dataset.id); const st = policyStatus(p); const S = getS();
@@ -4786,7 +4830,14 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     return t.id;
   }
   const F = {
-    svSave: (fd, form) => { const a = getS().accounts.find(x => x.id === form.dataset.id); Object.assign(a, { provider: (fd.get('provider') || '').trim(), rate: +fd.get('rate') || 0, monthlyTarget: +fd.get('monthlyTarget') || 0, saveDay: +fd.get('saveDay') || '', lockedUntil: fd.get('lockedUntil') || '' }); audit('Savings account updated', a.name); persist([]); render(); toast('Saved'); svSheet(a); },
+    svNew: (fd, form) => {
+      const S = getS(); const a = { id: 'acc_' + uid(), name: fd.get('name').trim(), type: fd.get('type'), provider: (fd.get('provider') || '').trim(), startDate: fd.get('startDate') || '', opening: +fd.get('opening') || 0, openingDate: fd.get('startDate') || '', aliases: [] };
+      S.accounts.push(a); audit('Account added', a.name);
+      const tx = form.dataset.tx; const ids = [];
+      if (tx && window.FinLinks) { const t = S.transactions.find(x => x.id === tx); if (t) ids.push(...window.FinLinks.linkTx(t, 'sav:' + a.id, fd.get('remember') === 'on')); }
+      persist(ids); render(); svSheet(a); toast(ids.length ? 'Account created and the payment moved into it' : 'Account created');
+    },
+    svSave: (fd, form) => { const a = getS().accounts.find(x => x.id === form.dataset.id); Object.assign(a, { startDate: fd.get('startDate') || '', provider: (fd.get('provider') || '').trim(), rate: +fd.get('rate') || 0, monthlyTarget: +fd.get('monthlyTarget') || 0, saveDay: +fd.get('saveDay') || '', lockedUntil: fd.get('lockedUntil') || '' }); audit('Savings account updated', a.name); persist([]); render(); toast('Saved'); svSheet(a); },
     svMove: (fd, form) => {
       const S = getS(); const k = form.dataset.k; const a = S.accounts.find(x => x.id === fd.get('acc')); const amount = C.round2(+fd.get('amount') || 0); if (!a || !amount) return;
       const base = { id: uid(), source: 'manual', amount, fee: 0, date: fd.get('date') + 'T12:00', verified: true, confidence: 1, method: 'manual', createdAt: new Date().toISOString() };
@@ -4797,8 +4848,10 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     },
     poSave: (fd, form) => {
       const id = form.dataset.id; const p = id ? policies().find(x => x.id === id) : { id: uid(), payments: [], status: 'active' };
-      Object.assign(p, { name: fd.get('name').trim(), insurer: (fd.get('insurer') || '').trim(), type: fd.get('type'), premium: +fd.get('premium') || 0, frequency: fd.get('frequency'), firstDue: fd.get('firstDue'), renewalDate: fd.get('renewalDate') || '', cover: +fd.get('cover') || 0, policyNo: (fd.get('policyNo') || '').trim(), matchKeyword: (fd.get('matchKeyword') || '').trim(), beneficiaries: (fd.get('beneficiaries') || '').trim() });
-      if (!id) policies().push(p); audit(id ? 'Policy edited' : 'Policy added', p.name); persist([]); render(); poSheet(p.id);
+      Object.assign(p, { name: fd.get('name').trim(), insurer: (fd.get('insurer') || '').trim(), type: fd.get('type'), premium: +fd.get('premium') || 0, frequency: fd.get('frequency'), startDate: fd.get('startDate') || fd.get('firstDue'), firstDue: fd.get('firstDue'), renewalDate: fd.get('renewalDate') || '', cover: +fd.get('cover') || 0, policyNo: (fd.get('policyNo') || '').trim(), matchKeyword: (fd.get('matchKeyword') || '').trim(), beneficiaries: (fd.get('beneficiaries') || '').trim() });
+      if (!id) policies().push(p); audit(id ? 'Policy edited' : 'Policy added', p.name);
+      const fromTx = !id && form.dataset.tx ? linkPrem(p, form.dataset.tx) : null;
+      persist(fromTx ? [fromTx] : []); render(); poSheet(p.id); if (fromTx) toast('Policy created and the payment linked');
     },
     poPay: (fd, form) => {
       const S = getS(); const p = policies().find(x => x.id === form.dataset.id); const amount = C.round2(+fd.get('amount') || 0); if (!amount) return; const date = fd.get('date'); const ids = [];
@@ -4834,7 +4887,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     return derivedEvents().filter(e => !e.paidDates.length && e.amount > 0 && (e.type === 'Savings' ? e.date >= t && e.date <= soon : e.date < t && e.date >= C.dateOnly(C.addDays(new Date(), -45)))).length;
   }
 
-  window.FinPlus = { vMonthly, aMonthly, vWealth, A, F, IN: {}, derivedEvents, openEvent, dueSoon, poCandidates, linkPrem, openPolicy: (id) => poSheet(id), openSaving: (id) => svSheet(getS().accounts.find(a => a.id === id)) };
+  window.FinPlus = { vMonthly, aMonthly, vWealth, A, F, IN: {}, derivedEvents, openEvent, dueSoon, poCandidates, linkPrem, openPolicy: (id) => poSheet(id), openSaving: (id) => svSheet(getS().accounts.find(a => a.id === id)), newPolicy: (pre) => poForm(null, pre), newSaving: (pre) => svNewForm(pre) };
 })();
 </script>
 <script>
@@ -4916,13 +4969,19 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   function txCard(t) {
     const c = currentLink(t);
     if (c) return `<div class="card" style="margin:12px 0 0;box-shadow:none;background:var(--cream)"><div class="row between"><div><div class="tiny muted">Linked to</div><b>${esc(c.label)}</b></div><div class="btns"><button class="btn sm" data-act="lkOpen" data-id="${t.id}">Open</button><button class="btn sm ghost" data-act="lkUnlink" data-id="${t.id}">Unlink</button></div></div></div>`;
-    const opts = options(t); if (!opts.length) return '';
+    if (!C.active(t) || (t.direction !== 'in' && t.direction !== 'out')) return '';
+    const opts = options(t);
     const best = opts.filter(o => o.hit).slice(0, 2);
     const groups = [...new Set(opts.map(o => o.group))];
     return `<div class="card" style="margin:12px 0 0;box-shadow:none;background:var(--cream)"><div class="tiny muted" style="margin-bottom:6px">Link this payment to a loan, policy or savings account</div>
       ${best.map(o => `<button class="btn sm p" style="margin:0 6px 6px 0" data-act="lkQuick" data-id="${t.id}" data-v="${o.v}">${ic.ok.replace('<svg', '<svg width="14" height="14"')}${esc(o.label)}</button>`).join('')}
-      <form data-form="lkTx" data-id="${t.id}" class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap"><select class="in" name="v" style="flex:1;min-width:200px">${groups.map(g => `<optgroup label="${esc(g)}">${opts.filter(o => o.group === g).map(o => `<option value="${o.v}">${esc(o.label)}${o.hit ? ' ✓' : ''}</option>`).join('')}</optgroup>`).join('')}</select><button class="btn sm" type="submit">Link</button></form>
-      ${opts.some(o => o.v.startsWith('sav:')) && t.party ? `<label class="tiny muted" style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="lkRemember" checked> For savings: treat future payments to “${esc(t.party)}” the same way</label>` : ''}</div>`;
+      ${opts.length ? '' : '<div class="tiny muted">Nothing to link to yet.</div>'}<form data-form="lkTx" data-id="${t.id}" ${opts.length ? '' : 'style="display:none"'} class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap"><select class="in" name="v" style="flex:1;min-width:200px">${groups.map(g => `<optgroup label="${esc(g)}">${opts.filter(o => o.group === g).map(o => `<option value="${o.v}">${esc(o.label)}${o.hit ? ' ✓' : ''}</option>`).join('')}</optgroup>`).join('')}</select><button class="btn sm" type="submit">Link</button></form>
+      <div class="tiny muted" style="margin:10px 0 6px">Or create something new from this payment</div>
+      <div class="btns">
+        <button class="btn sm" data-act="lkNew" data-k="loan" data-id="${t.id}">${ic.coins.replace('<svg', '<svg width="14" height="14"')}${t.direction === 'out' ? 'Loan I gave' : 'Loan I took'}</button>
+        ${t.direction === 'out' ? `<button class="btn sm" data-act="lkNew" data-k="pol" data-id="${t.id}">${ic.shield.replace('<svg', '<svg width="14" height="14"')}Insurance policy</button>` : ''}
+        <button class="btn sm" data-act="lkNew" data-k="sav" data-id="${t.id}">${ic.wallet.replace('<svg', '<svg width="14" height="14"')}Savings account</button></div>
+      ${opts.some(o => o.v.startsWith('sav:')) && t.party ? `<label class="tiny muted" style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="lkRemember"> For savings: treat future payments to “${esc(t.party)}” the same way</label>` : ''}</div>`;
   }
 
   /** Unlinked transactions that look like they belong to a loan, policy or savings account. */
@@ -4950,14 +5009,22 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   const findTx = (id) => getS().transactions.find(x => x.id === id);
   const after = (ids, el, t) => { persist(ids); render(); if (el && el.dataset.stay) return; if (t && window.FinUI.openTx) window.FinUI.openTx(t.id); };
   const A = {
-    lkQuick: (el) => { const t = findTx(el.dataset.id); const rem = document.getElementById('lkRemember'); const ids = link(t, el.dataset.v, rem ? rem.checked : true); toast('Linked'); after(ids, el, t); },
+    lkQuick: (el) => { const t = findTx(el.dataset.id); const rem = document.getElementById('lkRemember'); const ids = link(t, el.dataset.v, rem ? rem.checked : false); toast('Linked'); after(ids, el, t); },
     lkUnlink: (el) => { const t = findTx(el.dataset.id); unlink(t); toast('Unlinked'); after([t.id], el, t); },
     lkOpen: (el) => { const t = findTx(el.dataset.id); const c = currentLink(t); if (!c) return; if (c.kind === 'loan') L().open(c.obj.id); else if (c.kind === 'policy') P().openPolicy(c.obj.id); else P().openSaving(c.obj.id); },
+    lkNew: (el) => {
+      const t = findTx(el.dataset.id); const S = getS(); const party = t.party || '';
+      const nice = party.toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+      const person = C.personFor(S, t); const d = t.date.slice(0, 10);
+      if (el.dataset.k === 'loan') L().newFromTx(t.direction === 'out' ? 'given' : 'taken', { name: person ? person.name : nice, principal: t.amount, startDate: d, firstDue: C.dateOnly(C.addDays(C.parseISO(d), 30)), matchKeyword: party, personId: person ? person.id : '', type: t.direction === 'in' && /TALA|BRANCH|ZENKA|OKASH|M-SHWARI|KCB M-PESA|HUSTLER/i.test(party) ? 'Mobile / digital loan' : 'Friend or family', fromTx: t.id });
+      else if (el.dataset.k === 'pol') P().newPolicy({ name: nice + ' cover', insurer: nice, premium: t.amount, startDate: d, firstDue: d, matchKeyword: party, type: /MEDIC|HEALTH|AAR|SHA\b|NHIF/i.test(party) ? 'Medical' : /MOTOR|CAR\b/i.test(party) ? 'Motor' : /LIFE/i.test(party) ? 'Life' : /EDU/i.test(party) ? 'Education' : 'Other', fromTx: t.id });
+      else P().newSaving({ name: nice, provider: nice, startDate: d, type: /MMF|MONEY MARKET|FUND|INVEST|SANLAM|ETICA|LOFTY|ZIIDI/i.test(party) ? 'investment' : 'savings', fromTx: t.id, party });
+    },
     lkAll: (el) => { const s = suggestions(el.dataset.scope || null); const ids = []; s.forEach(x => ids.push(...link(x.t, x.v, false))); toast('Linked ' + s.length + ' payment' + (s.length === 1 ? '' : 's')); persist(ids); render(); }
   };
-  const F = { lkTx: (fd, form) => { const t = findTx(form.dataset.id); const rem = document.getElementById('lkRemember'); const ids = link(t, fd.get('v'), rem ? rem.checked : true); toast('Linked'); after(ids, null, t); } };
+  const F = { lkTx: (fd, form) => { const t = findTx(form.dataset.id); const rem = document.getElementById('lkRemember'); const ids = link(t, fd.get('v'), rem ? rem.checked : false); toast('Linked'); after(ids, null, t); } };
 
-  window.FinLinks = { txCard, suggestCard, suggestions, currentLink, A, F };
+  window.FinLinks = { txCard, suggestCard, suggestions, currentLink, A, F, linkTx: link };
 })();
 </script>
 </body>
