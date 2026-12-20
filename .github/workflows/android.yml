@@ -235,6 +235,76 @@ jobs:
                   call.resolve(result);
               }
 
+              /** Installed version (versionCode = the GitHub build number), used to check for updates. */
+              @PluginMethod
+              public void appInfo(PluginCall call) {
+                  try {
+                      android.content.pm.PackageInfo pi = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
+                      long code = android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+                      JSObject r = new JSObject();
+                      r.put("versionCode", code);
+                      r.put("versionName", pi.versionName);
+                      call.resolve(r);
+                  } catch (Exception e) {
+                      call.reject("Version not available");
+                  }
+              }
+
+              /** Downloads a ZAYO release APK (only from this project's own GitHub releases) and opens Android's installer. */
+              @PluginMethod
+              public void installUpdate(PluginCall call) {
+                  String url = call.getString("url", "");
+                  if (url == null || !url.startsWith("https://github.com/waikar-stack/ZAYO/releases/download/")) {
+                      call.reject("Not a ZAYO release");
+                      return;
+                  }
+                  final Context ctx = getContext();
+                  try {
+                      java.io.File dir = ctx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS);
+                      final java.io.File f = new java.io.File(dir, "ZAYO-update.apk");
+                      if (f.exists()) f.delete();
+                      final android.app.DownloadManager dm = (android.app.DownloadManager) ctx.getSystemService(Context.DOWNLOAD_SERVICE);
+                      android.app.DownloadManager.Request req = new android.app.DownloadManager.Request(android.net.Uri.parse(url));
+                      req.setTitle(call.getString("name", "ZAYO update"));
+                      req.setDescription("Downloading the new version of ZAYO");
+                      req.setMimeType("application/vnd.android.package-archive");
+                      req.setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                      req.setDestinationUri(android.net.Uri.fromFile(f));
+                      final long id = dm.enqueue(req);
+                      android.content.BroadcastReceiver rcv = new android.content.BroadcastReceiver() {
+                          @Override
+                          public void onReceive(Context c, android.content.Intent intent) {
+                              if (intent.getLongExtra(android.app.DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return;
+                              try { ctx.unregisterReceiver(this); } catch (Exception ignored) { }
+                              JSObject ev = new JSObject();
+                              boolean ok = false;
+                              try (Cursor q = dm.query(new android.app.DownloadManager.Query().setFilterById(id))) {
+                                  ok = q != null && q.moveToFirst() && q.getInt(q.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS)) == android.app.DownloadManager.STATUS_SUCCESSFUL;
+                              } catch (Exception ignored) { }
+                              ev.put("status", ok ? "downloaded" : "failed");
+                              notifyListeners("updateStatus", ev, true);
+                              if (ok) openInstaller(ctx, f);
+                          }
+                      };
+                      androidx.core.content.ContextCompat.registerReceiver(ctx, rcv, new android.content.IntentFilter(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE), androidx.core.content.ContextCompat.RECEIVER_EXPORTED);
+                      JSObject r = new JSObject();
+                      r.put("started", true);
+                      call.resolve(r);
+                  } catch (Exception e) {
+                      call.reject("Download failed: " + e.getMessage());
+                  }
+              }
+
+              static void openInstaller(Context c, java.io.File f) {
+                  try {
+                      android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(c, c.getPackageName() + ".fileprovider", f);
+                      android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+                      i.setDataAndType(uri, "application/vnd.android.package-archive");
+                      i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION | android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                      c.startActivity(i);
+                  } catch (Exception ignored) { }
+              }
+
               /** Kenyan numbers in local 07xx/01xx form. */
               static String normalize(String raw) {
                   if (raw == null) return "";
@@ -319,10 +389,29 @@ jobs:
               s = s.replace('</manifest>', """    <uses-permission android:name="android.permission.READ_SMS" />
               <uses-permission android:name="android.permission.RECEIVE_SMS" />
               <uses-permission android:name="android.permission.READ_CONTACTS" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
               <uses-feature android:name="android.hardware.telephony" android:required="false" />
           </manifest>""")
               open(m, 'w').write(s)
           print('Manifest: SMS + contacts permissions and SMS receiver added')
+
+          # In-app updates: let Android's installer read the downloaded APK through Capacitor's FileProvider
+          fp = 'android/app/src/main/res/xml/file_paths.xml'
+          if os.path.exists(fp):
+              x = open(fp).read()
+              if 'zayo_updates' not in x:
+                  x = x.replace('</paths>', '    <external-files-path name="zayo_updates" path="Download/" />\n</paths>')
+                  open(fp, 'w').write(x)
+          else:
+              os.makedirs(os.path.dirname(fp), exist_ok=True)
+              open(fp, 'w').write('<?xml version="1.0" encoding="utf-8"?>\n<paths xmlns:android="http://schemas.android.com/apk/res/android">\n    <external-files-path name="zayo_updates" path="Download/" />\n    <cache-path name="cache" path="." />\n</paths>\n')
+          if '.fileprovider' not in open(m).read():
+              s2 = open(m).read().replace('</application>', '''    <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true">
+                  <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+              </provider>
+          </application>''')
+              open(m, 'w').write(s2)
+          print('In-app updates: FileProvider path ready')
 
           with open('android/app/proguard-rules.pro', 'a') as f:
               f.write('\n-keep class ' + pkg + '.** { *; }\n')
