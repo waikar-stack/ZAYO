@@ -115,6 +115,14 @@ a{color:inherit}
 .grow{flex:1;min-width:0}
 .ell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sep{height:1px;background:var(--line);margin:12px 0}
+.sx{background:var(--card,#fff);border:1px solid var(--line);border-radius:18px;margin-bottom:10px;overflow:hidden}
+.sx>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:12px;padding:14px 16px;-webkit-tap-highlight-color:transparent}
+.sx>summary::-webkit-details-marker{display:none}
+.sx>summary .sxi{width:34px;height:34px;border-radius:10px;background:var(--cream,#F5EEE3);display:grid;place-items:center;flex:none;font-size:16px}
+.sx>summary .sxt{flex:1;min-width:0}.sx>summary .sxt b{display:block;font-size:15px}.sx>summary .sxt span{display:block;font-size:12.5px;color:var(--muted,#8a7f72);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sx>summary .sxc{transition:transform .2s;opacity:.55;flex:none}.sx[open]>summary .sxc{transform:rotate(90deg)}
+.sx>.sxb{padding:2px 16px 16px;border-top:1px solid var(--line)}.sx>.sxb>h3:first-child{display:none}
+.sx .sxbadge{background:#C8742F;color:#fff;border-radius:999px;font-size:11px;font-weight:700;padding:2px 8px;flex:none}
 /* Bars */
 .bar{height:7px;background:#EFE6D9;border-radius:99px;overflow:hidden;position:relative}
 .bar>i{display:block;height:100%;border-radius:99px;background:var(--green)}
@@ -3240,7 +3248,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   // ================= SETTINGS =================
   function catCard() {
     const used = {}; S.transactions.forEach(t => { if (t.category) used[t.category] = (used[t.category] || 0) + 1; });
-    return `<div class="card"><h3>Categories <small><a href="#" data-act="catNew">+ New category</a></small></h3>
+    return `<div><div style="text-align:right;margin:10px 0 6px"><a href="#" data-act="catNew">+ New category</a></div>
       <div class="tiny muted" style="margin-bottom:8px">Add your own categories and subcategories. Tap a category to add a subcategory${Object.keys(S.customCategories || {}).length ? ' or remove ones you made' : ''}.</div>
       <div class="list">${CAT_NAMES.map(c => { const subs = C.CATEGORIES[c] || []; const mine = subs.filter(x => isCustomSub(c, x)); return `<div class="item" data-act="catEdit" data-c="${esc(c)}" style="cursor:pointer"><span class="dot" style="background:${color(c)};width:10px;height:10px;border-radius:50%;display:inline-block;margin-right:10px;flex:none"></span><div style="flex:1;min-width:0"><div style="font-weight:600">${esc(c)}${isCustomCat(c) ? ' <span class="chip">yours</span>' : ''}</div><div class="tiny muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${subs.map(x => esc(x)).join(' · ')}</div></div><div class="tiny muted">${used[c] ? used[c] + ' tx' : ''}${mine.length && !isCustomCat(c) ? ' · +' + mine.length : ''}</div></div>`; }).join('')}</div></div>`;
   }
@@ -3258,9 +3266,20 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
         <button class="btn p" type="submit">Add subcategory</button></form>
       ${isCustomCat(cat) ? `<div class="sep"></div><button class="btn" data-act="catDel" data-c="${esc(cat)}">Remove “${esc(cat)}”</button><div class="tiny muted" style="margin-top:6px">${n ? n + ' transaction' + (n === 1 ? '' : 's') + ' will move to Other.' : 'No transactions use it.'}</div>` : ''}`);
   }
+  // Settings sections are collapsible; which ones are open is remembered on this device.
+  const SEC_KEY = 'zayo.settingsOpen';
+  const secOpen = (() => { try { return new Set(JSON.parse(localStorage.getItem(SEC_KEY) || '["app"]')); } catch (e) { return new Set(['app']); } })();
+  document.addEventListener('toggle', (e) => {
+    const d = e.target; if (!d || !d.classList || !d.classList.contains('sx')) return;
+    if (d.open) secOpen.add(d.dataset.sec); else secOpen.delete(d.dataset.sec);
+    try { localStorage.setItem(SEC_KEY, JSON.stringify([...secOpen])); } catch (err) { }
+  }, true);
+  const chev = '<svg class="sxc" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>';
+  const sec = (id, icon, title, sub, body, badge) => `<details class="sx" data-sec="${id}" ${secOpen.has(id) ? 'open' : ''}><summary><span class="sxi">${icon}</span><span class="sxt"><b>${title}</b><span>${sub}</span></span>${badge ? `<span class="sxbadge">${badge}</span>` : ''}${chev}</summary><div class="sxb">${body}</div></details>`;
   function vSettings() {
-    const st = S.settings; const fb = store.mode === 'firebase';
-    return `<div class="grid g2">${catCard()}<div class="card"><h3>Profile & pay</h3><form data-form="settings">
+    const st = S.settings; const fb = store.mode === 'firebase'; const N = window.FinNative;
+    const app = N && N.appInfo ? N.appInfo() : null;
+    const profile = `<form data-form="settings" style="margin-top:12px">
       <label class="f"><span>Your name</span><input class="in" name="name" value="${esc(st.name)}"></label>
       <div class="frow"><label class="f"><span>Usual payday (day of month)</span><input class="in" name="payday" type="number" min="1" max="31" value="${st.payday}"></label><label class="f"><span>Expected net salary</span><input class="in" name="expectedSalary" type="number" min="0" value="${st.expectedSalary}"></label></div>
       <label class="f"><span>Pay cycle starts</span><select class="in" name="cycleMode"><option value="salary" ${st.cycleMode !== 'fixed' ? 'selected' : ''}>When my salary actually arrives (recommended)</option><option value="fixed" ${st.cycleMode === 'fixed' ? 'selected' : ''}>Always on the usual payday</option></select></label>
@@ -3271,21 +3290,29 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       <div class="frow"><label class="f"><span>Withholding tax on interest %</span><input class="in" name="interestWHT" type="number" min="0" max="50" step="0.5" value="${st.tax.interestWHT}"></label><label class="f"><span>Withholding tax on dividends %</span><input class="in" name="dividendWHT" type="number" min="0" max="50" step="0.5" value="${st.tax.dividendWHT}"></label></div>
       <label class="check"><input type="checkbox" name="ifbExempt" ${st.tax.ifbExempt ? 'checked' : ''}> Infrastructure bond interest is tax-exempt</label>
       <div class="tiny muted" style="margin-bottom:10px">Defaults follow common Kenyan treatment. Tax rules change — confirm current rates with KRA.</div>
-      <button class="btn p" type="submit">Save settings</button></form></div>
-      <div class="card"><h3>Cloud sync & sign-in</h3>
-        ${fb ? `<div class="row" style="margin-bottom:10px">${user.photo ? `<img src="${esc(user.photo)}" width="36" height="36" style="border-radius:50%" alt="">` : ''}<div><b>${esc(user.displayName || '')}</b><div class="small muted">${esc(user.email || '')}</div></div></div>${alertBox('g', 'Signed in with Google. Your data is stored in your own Firestore space and only your account can read it.')}<button class="btn" data-act="signOut">Sign out</button>`
-        : `${alertBox('i', 'Local mode: your data stays in this browser on this device. Add your Firebase settings to <code>firebase-config.js</code> to turn on Google sign-in and cloud sync (see README).')}`}
-        ${window.FinNative ? window.FinNative.settingsCard() : ''}
-        <div class="sep"></div><h3>Reminders</h3><div class="small muted" style="margin-bottom:8px">Get a notification when a bill is within its reminder window (while ZAYO is open or installed).</div><button class="btn" data-act="notify">Enable reminders</button></div></div>
-      <div class="grid g2" style="margin-top:14px"><div class="card"><h3>Your data</h3>
-        <div class="btns" style="margin-bottom:10px"><button class="btn" data-act="exportCsv">${ic.down}Transactions CSV</button><button class="btn" data-act="exportXlsx">${ic.down}Excel workbook</button><button class="btn" data-act="exportJson">${ic.down}Full backup (JSON)</button><button class="btn" data-act="copyCsv">Copy CSV</button></div>
+      <button class="btn p" type="submit">Save settings</button></form>`;
+    const cloud = `<div style="margin-top:12px">${fb ? `<div class="row" style="margin-bottom:10px">${user.photo ? `<img src="${esc(user.photo)}" width="36" height="36" style="border-radius:50%" alt="">` : ''}<div><b>${esc(user.displayName || '')}</b><div class="small muted">${esc(user.email || '')}</div></div></div>${alertBox('g', 'Signed in with Google. Your data is stored in your own Firestore space and only your account can read it.')}<button class="btn" data-act="signOut">Sign out</button>`
+      : `${alertBox('i', 'Local mode: your data stays in this browser on this device. Add your Firebase settings to <code>firebase-config.js</code> to turn on Google sign-in and cloud sync (see README).')}`}</div>`;
+    const phone = N ? N.settingsCard().replace(/^\s*<div class="sep"><\/div><h3>[^<]*<\/h3>/, '') : '';
+    const data = `<div style="margin-top:12px"><div class="btns" style="margin-bottom:10px"><button class="btn" data-act="exportCsv">${ic.down}Transactions CSV</button><button class="btn" data-act="exportXlsx">${ic.down}Excel workbook</button><button class="btn" data-act="exportJson">${ic.down}Full backup (JSON)</button><button class="btn" data-act="copyCsv">Copy CSV</button></div>
         <div class="btns" style="margin-bottom:10px"><label class="btn">${ic.up}Restore backup<input type="file" accept=".json,application/json" data-in="restore" style="display:none"></label><button class="btn" data-act="loadSample">Load sample data</button></div>
         <button class="btn d" data-act="wipe">Delete all my data</button>
-        <div class="tiny muted" style="margin-top:10px">ZAYO never asks for or stores M-PESA PINs, bank passwords or any login credentials, and it never moves money. Distributions are virtual envelopes.</div></div>
-      <div class="card"><h3>Learned categorisation rules <small>${Object.keys(S.rules).length}</small></h3>
-        ${Object.entries(S.rules).map(([k, r]) => `<div class="row between small" style="padding:5px 0;border-bottom:1px solid var(--line)"><span class="ell">${esc(k)}</span><span class="row" style="gap:6px"><span class="muted">${esc(r.category)} › ${esc(r.subcategory)}</span><button class="btn ghost sm" data-act="delRule" data-k="${esc(k)}" aria-label="Forget">${ic.x}</button></span></div>`).join('') || '<div class="empty small">Rules appear when you correct a category.</div>'}</div></div>
-      <div class="card" style="margin-top:14px"><h3>Audit history <small>last ${Math.min(60, S.audit.length)}</small></h3>
-        ${S.audit.slice(0, 60).map(a => `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line)"><div><b>${esc(a.action)}</b><div class="tiny muted">${esc(a.detail)}</div></div><span class="tiny faint" style="white-space:nowrap">${new Date(a.ts).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></div>`).join('')}</div>`;
+        <div class="tiny muted" style="margin-top:10px">ZAYO never asks for or stores M-PESA PINs, bank passwords or any login credentials, and it never moves money. Distributions are virtual envelopes.</div></div>`;
+    const nRules = Object.keys(S.rules).length;
+    const rules = `<div style="margin-top:8px">${Object.entries(S.rules).map(([k, r]) => `<div class="row between small" style="padding:5px 0;border-bottom:1px solid var(--line)"><span class="ell">${esc(k)}</span><span class="row" style="gap:6px"><span class="muted">${esc(r.category)} › ${esc(r.subcategory)}</span><button class="btn ghost sm" data-act="delRule" data-k="${esc(k)}" aria-label="Forget">${ic.x}</button></span></div>`).join('') || '<div class="empty small">Rules appear when you correct a category.</div>'}</div>`;
+    const audit = `<div style="margin-top:8px">${S.audit.slice(0, 60).map(a => `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line)"><div><b>${esc(a.action)}</b><div class="tiny muted">${esc(a.detail)}</div></div><span class="tiny faint" style="white-space:nowrap">${new Date(a.ts).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></div>`).join('')}</div>`;
+    const nCustom = Object.keys(S.customCategories || {}).length;
+    return `<div style="max-width:760px">
+      ${sec('app', '📲', 'App & updates', app ? app.sub : 'Website — always the latest version', N && N.appCard ? N.appCard() : '', app && app.update ? 'New' : '')}
+      ${sec('profile', '👤', 'Profile & pay', `${esc(st.name || 'Your name')} · payday ${st.payday}${st.expectedSalary ? ' · ' + fmt(st.expectedSalary) : ''}`, profile)}
+      ${sec('cats', '🏷️', 'Categories', `${CAT_NAMES.length} categories${nCustom ? ' · ' + nCustom + ' of yours' : ''}`, catCard())}
+      ${sec('cloud', '☁️', 'Account & cloud sync', fb ? esc(user.email || 'Signed in') : 'Local mode — this device only', cloud)}
+      ${N && N.native ? sec('phone', '💬', 'Phone & M-PESA messages', 'Reading messages, auto-import, contacts', phone) : ''}
+      ${sec('remind', '🔔', 'Reminders', 'Notifications for bills that are due', `<div class="small muted" style="margin:12px 0 8px">Get a notification when a bill is within its reminder window (while ZAYO is open or installed).</div><button class="btn" data-act="notify">Enable reminders</button>`)}
+      ${sec('data', '💾', 'Your data & backup', 'Export, back up, restore or delete', data)}
+      ${sec('rules', '🧠', 'Learned rules', nRules ? nRules + ' merchants remembered' : 'None yet', rules)}
+      ${sec('audit', '🕘', 'Audit history', S.audit.length ? 'Last: ' + esc(S.audit[0].action) : 'Nothing yet', audit)}
+    </div>`;
   }
 
   // ---------- Onboarding / login ----------
@@ -4167,8 +4194,23 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     return `<div class="sep"></div><h3>Phone</h3>
       <div class="item"><div class="grow"><div class="t">Read M-PESA messages</div><div class="d">${perms.sms === 'granted' ? 'Allowed' : 'Not allowed yet'}${st.smsLastSync ? ' · last checked ' + new Date(st.smsLastSync).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}</div></div><button class="btn sm g" data-act="phoneScan">${perms.sms === 'granted' ? 'Import' : 'Allow'}</button></div>
       <div class="item" data-act="phoneAuto"><div class="grow"><div class="t">Add new M-PESA messages automatically</div><div class="d">When a message arrives, and each time you open ZAYO</div></div>${on(st.smsAuto && perms.sms === 'granted')}</div>
-      <div class="item" data-act="phoneContacts"><div class="grow"><div class="t">Recognise people from my contacts</div><div class="d">Matches M-PESA names and numbers to your contacts on this phone. Contacts are never saved or uploaded.</div></div>${on(st.contactsOn && perms.contacts === 'granted')}</div>
-      <div class="item" data-act="updCheck"><div class="grow"><div class="t">App version ${upd.current ? '1.0.' + upd.current : ''}</div><div class="d">${upd.checking ? 'Checking for updates…' : upd.latest && upd.latest.n > upd.current ? 'ZAYO 1.0.' + upd.latest.n + ' is available' : upd.checkedAt ? 'Up to date · checked ' + new Date(upd.checkedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Tap to check for updates'}</div></div>${upd.latest && upd.latest.n > upd.current ? '<span class="chip o">Update</span>' : '<span class="chip">Check</span>'}</div>`;
+      <div class="item" data-act="phoneContacts"><div class="grow"><div class="t">Recognise people from my contacts</div><div class="d">Matches M-PESA names and numbers to your contacts on this phone. Contacts are never saved or uploaded.</div></div>${on(st.contactsOn && perms.contacts === 'granted')}</div>`;
+  }
+
+  /** Settings › App & updates. */
+  function appInfo() {
+    if (!native) return null;
+    const has = upd.latest && upd.latest.n > upd.current;
+    return { update: has, sub: (upd.current ? 'Version 1.0.' + upd.current : 'Android app') + (upd.checking ? ' · checking…' : has ? ' · 1.0.' + upd.latest.n + ' available' : upd.checkedAt ? ' · up to date' : '') };
+  }
+  function appCard() {
+    if (!native) return `<div class="small" style="margin:12px 0 10px">You're using the ZAYO website, which always runs the latest version.</div><a class="btn" href="https://github.com/waikar-stack/ZAYO/releases/latest" target="_blank" rel="noopener">${X().ic.down}Get the Android app</a>`;
+    const has = upd.latest && upd.latest.n > upd.current;
+    return `<div class="item" style="cursor:default;margin-top:8px"><div class="grow"><div class="t">Installed version</div><div class="d">${upd.current ? 'ZAYO 1.0.' + upd.current : '—'}</div></div></div>
+      <div class="item" style="cursor:default"><div class="grow"><div class="t">Latest version</div><div class="d">${upd.checking ? 'Checking…' : upd.latest ? 'ZAYO 1.0.' + upd.latest.n + (upd.latest.date ? ' · released ' + new Date(upd.latest.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '') : 'Not checked yet'}</div></div>${has ? '<span class="chip o">Update</span>' : upd.checkedAt ? '<span class="chip g">Up to date</span>' : ''}</div>
+      ${has && upd.latest.notes && upd.latest.notes.length ? `<div class="small" style="margin:10px 0 4px;font-weight:600">What's new</div><ul class="small" style="margin:0 0 6px;padding-left:18px">${upd.latest.notes.map(n => `<li>${X().esc(n)}</li>`).join('')}</ul>` : ''}
+      <div class="btns" style="margin-top:10px">${has ? `<button class="btn p" data-act="updInstall" ${upd.busy ? 'disabled' : ''}>${upd.busy ? 'Downloading…' : 'Download and install 1.0.' + upd.latest.n}</button>` : ''}<button class="btn" data-act="updCheckNow" ${upd.checking ? 'disabled' : ''}>Check for updates</button></div>
+      <div class="tiny muted" style="margin-top:8px">${upd.checkedAt ? 'Last checked ' + new Date(upd.checkedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '. ' : ''}ZAYO checks for updates each time you open it.</div>`;
   }
 
   // ---------- App updates: checks this app's GitHub releases and installs a newer APK ----------
@@ -4218,13 +4260,14 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   async function installUpdate() {
     const v = upd.latest; if (!v || upd.busy) return;
     upd.busy = true; updateSheet();
-    try { await Sms.installUpdate({ url: v.url, name: 'ZAYO 1.0.' + v.n }); X().toast('Downloading the update… the installer opens when it’s ready'); }
+    try { await Sms.installUpdate({ url: v.url, name: 'ZAYO 1.0.' + v.n }); X().toast('Downloading the update… the installer opens when it’s ready'); X().render(); }
     catch (e) { upd.busy = false; X().toast('Opening the download in your browser'); window.open(v.url, '_system'); }
   }
 
   const A = {
     updCheck: () => { if (upd.latest && upd.latest.n > upd.current) updateSheet(); else checkUpdate(true); },
     updShow: () => updateSheet(),
+    updCheckNow: () => checkUpdate(true),
     updInstall: () => installUpdate(),
     updLater: () => { try { localStorage.setItem('zayo.updLater', String(upd.latest ? upd.latest.n : '')); localStorage.setItem('zayo.updLaterAt', String(Date.now())); } catch (e) { } hideBar(); X().closeSheet(); },
     phoneScan: () => scanSheet(),
@@ -4253,7 +4296,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   function contactFor(name, number) { return contacts ? C.matchContact(contacts, name, number) : null; }
 
   if (native) setTimeout(() => checkUpdate(false), 4000); // check for a newer release shortly after the app opens
-  window.FinNative = { native, settingsCard, A, afterBoot, contactFor };
+  window.FinNative = { native, settingsCard, appCard, appInfo, A, afterBoot, contactFor };
 })();
 
 </script>
