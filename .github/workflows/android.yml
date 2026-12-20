@@ -115,7 +115,8 @@ jobs:
               name = "MpesaSms",
               permissions = {
                   @Permission(alias = "sms", strings = { Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS }),
-                  @Permission(alias = "contacts", strings = { Manifest.permission.READ_CONTACTS })
+                  @Permission(alias = "contacts", strings = { Manifest.permission.READ_CONTACTS }),
+                  @Permission(alias = "notifications", strings = { "android.permission.POST_NOTIFICATIONS" })
               }
           )
           public class MpesaSmsPlugin extends Plugin {
@@ -235,6 +236,49 @@ jobs:
                   call.resolve(result);
               }
 
+              /** Whether reminders can be shown, and whether Android needs to ask (Android 13+). */
+              @PluginMethod
+              public void notifStatus(PluginCall call) {
+                  JSObject r = new JSObject();
+                  r.put("enabled", androidx.core.app.NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
+                  r.put("needsPermission", android.os.Build.VERSION.SDK_INT >= 33);
+                  r.put("sdk", android.os.Build.VERSION.SDK_INT);
+                  call.resolve(r);
+              }
+
+              /** Schedules bill reminders as Android notifications (they appear even when ZAYO is closed). Replaces earlier ones. */
+              @PluginMethod
+              public void scheduleReminders(PluginCall call) {
+                  Context ctx = getContext();
+                  android.app.AlarmManager am = (android.app.AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                  SharedPreferences sp = ctx.getSharedPreferences("zayo_reminders", Context.MODE_PRIVATE);
+                  try {
+                      JSONArray old = new JSONArray(sp.getString("ids", "[]"));
+                      for (int i = 0; i < old.length(); i++) am.cancel(ReminderReceiver.pending(ctx, old.getInt(i), "", ""));
+                  } catch (Exception ignored) { }
+                  JSONArray ids = new JSONArray(); int n = 0;
+                  try {
+                      JSArray items = call.getArray("items", new JSArray());
+                      long now = System.currentTimeMillis();
+                      for (int i = 0; i < items.length() && n < 60; i++) {
+                          JSONObject it = items.getJSONObject(i);
+                          long at = it.getLong("at"); if (at < now) continue;
+                          int id = 7000 + i;
+                          am.set(android.app.AlarmManager.RTC_WAKEUP, at, ReminderReceiver.pending(ctx, id, it.optString("title", "ZAYO"), it.optString("body", "")));
+                          ids.put(id); n++;
+                      }
+                  } catch (Exception e) { call.reject("Could not schedule: " + e.getMessage()); return; }
+                  sp.edit().putString("ids", ids.toString()).apply();
+                  JSObject r = new JSObject(); r.put("scheduled", n); call.resolve(r);
+              }
+
+              /** Shows one notification now (used to confirm reminders work). */
+              @PluginMethod
+              public void notifyNow(PluginCall call) {
+                  ReminderReceiver.show(getContext(), 6999, call.getString("title", "ZAYO"), call.getString("body", ""));
+                  call.resolve();
+              }
+
               /** Installed version (versionCode = the GitHub build number), used to check for updates. */
               @PluginMethod
               public void appInfo(PluginCall call) {
@@ -339,6 +383,54 @@ jobs:
               }
           }
           ''',
+           'ReminderReceiver.java': r'''package __PKG__;
+
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import androidx.core.app.NotificationCompat;
+          import androidx.core.app.NotificationManagerCompat;
+
+          /** Shows a ZAYO bill reminder at the time the app scheduled it. */
+          public class ReminderReceiver extends BroadcastReceiver {
+              static final String CH = "zayo_reminders";
+
+              static PendingIntent pending(Context c, int id, String title, String body) {
+                  Intent i = new Intent(c, ReminderReceiver.class);
+                  i.setAction("zayo.REMINDER." + id);
+                  i.putExtra("id", id); i.putExtra("title", title); i.putExtra("body", body);
+                  return PendingIntent.getBroadcast(c, id, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+              }
+
+              static void show(Context c, int id, String title, String body) {
+                  NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+                  if (android.os.Build.VERSION.SDK_INT >= 26 && nm != null && nm.getNotificationChannel(CH) == null) {
+                      NotificationChannel ch = new NotificationChannel(CH, "Bill reminders", NotificationManager.IMPORTANCE_DEFAULT);
+                      ch.setDescription("Bills, savings and chama contributions that are due");
+                      nm.createNotificationChannel(ch);
+                  }
+                  Intent open = c.getPackageManager().getLaunchIntentForPackage(c.getPackageName());
+                  PendingIntent tap = open == null ? null : PendingIntent.getActivity(c, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                  NotificationCompat.Builder b = new NotificationCompat.Builder(c, CH)
+                      .setSmallIcon(c.getApplicationInfo().icon)
+                      .setContentTitle(title)
+                      .setContentText(body)
+                      .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                      .setAutoCancel(true)
+                      .setPriority(NotificationCompat.PRIORITY_DEFAULT);
+                  if (tap != null) b.setContentIntent(tap);
+                  try { NotificationManagerCompat.from(c).notify(id, b.build()); } catch (SecurityException ignored) { }
+              }
+
+              @Override
+              public void onReceive(Context c, Intent i) {
+                  show(c, i.getIntExtra("id", 7000), i.getStringExtra("title"), i.getStringExtra("body"));
+              }
+          }
+          ''',
            'MpesaSmsReceiver.java': r'''package __PKG__;
 
           import android.content.BroadcastReceiver;
@@ -380,7 +472,8 @@ jobs:
           m = 'android/app/src/main/AndroidManifest.xml'
           s = open(m).read()
           if 'MpesaSmsReceiver' not in s:
-              s = s.replace('</application>', """    <receiver android:name=".MpesaSmsReceiver" android:exported="true" android:permission="android.permission.BROADCAST_SMS">
+              s = s.replace('</application>', """    <receiver android:name=".ReminderReceiver" android:exported="false" />
+                  <receiver android:name=".MpesaSmsReceiver" android:exported="true" android:permission="android.permission.BROADCAST_SMS">
                       <intent-filter>
                           <action android:name="android.provider.Telephony.SMS_RECEIVED" />
                       </intent-filter>
@@ -390,6 +483,7 @@ jobs:
               <uses-permission android:name="android.permission.RECEIVE_SMS" />
               <uses-permission android:name="android.permission.READ_CONTACTS" />
               <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-feature android:name="android.hardware.telephony" android:required="false" />
           </manifest>""")
               open(m, 'w').write(s)
