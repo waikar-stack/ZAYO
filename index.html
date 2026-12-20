@@ -550,6 +550,40 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     return null;
   }
 
+  // M-PESA savings / investment products that are YOUR money (not income or spending when money moves in or out).
+  // Matched on the exact name in the SMS, so Safaricom adverts ("Earn interest daily on Ziidi MMF") don't count.
+  const SAVINGS_PRODUCTS = [
+    { key: 'ziidi_trader', re: /^ZIIDI\s+TRADER\.?$/i, name: 'Ziidi Trader', type: 'investment', provider: 'Safaricom Ziidi Trader (shares)' },
+    { key: 'ziidi', re: /^ZIIDI(\s+MMF)?\.?$/i, name: 'Ziidi MMF', type: 'investment', provider: 'Safaricom Ziidi money market fund' },
+    { key: 'mali', re: /^MALI\.?$/i, name: 'Mali', type: 'investment', provider: 'Safaricom Mali money market fund' }
+  ];
+  const savingsProduct = (party) => SAVINGS_PRODUCTS.find(p => p.re.test(String(party || '').trim())) || null;
+  /** Finds (or creates) the account for a product like Ziidi or Mali. */
+  function productAccount(state, prod, date) {
+    let a = state.accounts.find(x => x.product === prod.key && !x.archived);
+    if (!a) {
+      a = { id: 'acc_' + prod.key + '_' + uid().slice(0, 6), name: prod.name, type: prod.type, provider: prod.provider, product: prod.key, opening: 0, openingDate: (date || toISO(new Date())).slice(0, 10), startDate: (date || toISO(new Date())).slice(0, 10), aliases: [], autoCreated: true };
+      state.accounts.push(a);
+    }
+    return a;
+  }
+  /** Money moving between M-PESA and Ziidi / Mali is a transfer between your own accounts. */
+  function asProductTransfer(tx, acc) {
+    if (tx.direction === 'transfer') return false;
+    tx.prevDirection = tx.direction; tx.ownTransfer = acc.name;
+    if (tx.direction === 'out') { tx.direction = 'transfer'; tx.toAccountId = acc.id; }
+    else { tx.direction = 'transfer'; tx.toAccountId = tx.accountId; tx.accountId = acc.id; }
+    Object.assign(tx, { category: 'Transfer', subcategory: 'Between own accounts', confidence: 0.97, method: 'own account' });
+    return true;
+  }
+  /** One-off repair for transactions imported before Ziidi / Mali were recognised. Returns the ids it changed. */
+  function fixSavingsProducts(state) {
+    const changed = []; if (!state || !state.transactions) return changed;
+    const list = state.transactions.filter(t => !t.deleted && (t.direction === 'in' || t.direction === 'out') && ['sent', 'paybill', 'received', 'buygoods'].includes(t.type) && savingsProduct(t.party));
+    list.sort((a, b) => a.date < b.date ? -1 : 1).forEach(t => { const acc = productAccount(state, savingsProduct(t.party), t.date); if (asProductTransfer(t, acc)) changed.push(t.id); });
+    return changed;
+  }
+
   /** Turn parsed SMS records into transactions for the M-PESA account, with dedup, transfer detection and reversal handling. */
   function prepareImport(parsedList, state) {
     const mpesa = state.accounts.find(a => a.type === 'mpesa' && !a.archived);
@@ -572,6 +606,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       if (p.type === 'deposit' && cash) { tx.direction = 'transfer'; tx.toAccountId = tx.accountId; tx.accountId = cash.id; }
       if (p.type === 'mshwari_in' && mshwari) { tx.direction = 'transfer'; tx.toAccountId = mshwari.id; }
       if (p.type === 'mshwari_out' && mshwari) { tx.direction = 'transfer'; tx.toAccountId = tx.accountId; tx.accountId = mshwari.id; }
+      const prod = ['sent', 'paybill', 'received', 'buygoods'].includes(p.type) && savingsProduct(p.party);
+      if (prod) { asProductTransfer(tx, productAccount(state, prod, p.date)); out.push(tx); continue; }
       if (['sent', 'paybill', 'received', 'buygoods'].includes(p.type)) {
         const own = matchOwnAccount(p, state.accounts);
         if (own) {
@@ -1734,7 +1770,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   const api = {
     CATEGORIES, CATEGORY_COLORS, NON_SPEND, ACCOUNT_TYPES, LIQUID_TYPES, DEFAULT_ENVELOPES, ENVELOPE_GROUPS, TYPE_LABELS, REVIEW_THRESHOLD,
     uid, round2, num, fmt, toISO, dateOnly, parseISO, monthKey, addDays, addMonths, daysInMonth, startOfDay, diffDays, monthStart, lastMonths, monthRange, partyKey, mean, median,
-    splitMessages, parseSms, categorize, needsReview, prepareImport, applyReversals, matchOwnAccount,
+    splitMessages, parseSms, categorize, needsReview, prepareImport, applyReversals, matchOwnAccount, fixSavingsProducts, savingsProduct,
     active, isSpend, isIncome, isSaving, expenseItems, periodTotals, annotate, accountBalance, lastReportedBalance, computeBalances, fulizaOutstanding, liabilityBalance, netWorth, netWorthHistory,
     occurrences, eventInstances, isEventPaid, nextPayday, lastPayday, payCycles, scheduledPayday, avgDailyDiscretionary, upcomingCommitments, safeToSpend, forecast, beforePaydayForecast,
     allocate, envelopeFor, envelopeStatus, periodBounds, budgetStatus, categoryHistory, suggestBudgets, goalStats,
@@ -2127,8 +2163,11 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     k(name) { return name + ':' + this.user.uid; },
     async savePending() { await localSet(this.k('pending'), { ids: [...this.pending.ids], removed: [...this.pending.removed], meta: this.pending.meta }); },
 
-    async loadCloud() {
-      const { getDoc, getDocs, collection } = this.fb;
+    /** Reads the cloud copy. With an up-to-date copy on this device it downloads only transactions changed since
+     *  the last sync (Firestore's free plan allows 50,000 reads a day — a full download of ~10,000 transactions every
+     *  time the app opened used that up in five opens). */
+    async loadCloud(local) {
+      const { getDoc, getDocs, collection, query, where } = this.fb;
       const head = await getDoc(this.ref('meta', 'state'));
       if (!head.exists()) return null;
       const h = head.data(); let meta;
@@ -2137,9 +2176,24 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
         for (let i = 1; i < (h.parts || 1); i++) { const p = await getDoc(this.ref('meta', 'state_' + i)); json += p.exists() ? p.data().json : ''; }
         meta = JSON.parse(json);
       } else meta = h; // very first format
-      const snap = await getDocs(collection(this.db, 'users', this.user.uid, 'transactions'));
+      const col = collection(this.db, 'users', this.user.uid, 'transactions');
+      const pulled = await localGet(this.k('pulled'));
+      const startedAt = Date.now();
+      if (local && pulled && pulled.at && typeof h.txCount === 'number' && query && where) {
+        const changed = await getDocs(query(col, where('_u', '>', pulled.at - 10 * 60e3)));
+        const byId = new Map(local.transactions.map(t => [t.id, t]));
+        changed.docs.forEach(d => { const t = d.data(); if (!this.pending.ids.has(t.id)) byId.set(t.id, t); });
+        this.pending.removed.forEach(id => byId.delete(id));
+        if (byId.size === h.txCount || this.pendingCount()) { // counts agree (or this device has unsent changes that explain the gap)
+          meta.transactions = [...byId.values()]; meta._cloudAt = h.updatedAt || ''; meta._delta = changed.size;
+          await localSet(this.k('pulled'), { at: startedAt, count: byId.size });
+          return meta;
+        }
+      }
+      const snap = await getDocs(col); // first time on this device, or something doesn't add up: full download
       meta.transactions = snap.docs.map(d => d.data());
       meta._cloudAt = h.updatedAt || '';
+      await localSet(this.k('pulled'), { at: startedAt, count: meta.transactions.length });
       return meta;
     },
     async load() {
@@ -2147,7 +2201,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       const p = await localGet(this.k('pending'));
       if (p) this.pending = { ids: new Set(p.ids || []), removed: new Set(p.removed || []), meta: !!p.meta };
       let cloud = null;
-      try { cloud = await this.loadCloud(); } catch (e) { if (!local) throw e; }
+      try { cloud = await this.loadCloud(local); } catch (e) { if (!local) throw e; }
       if (!local) {
         if (cloud) await localSet(this.k('state'), Object.assign(clean(cloud), { _savedAt: Date.now() }));
         return cloud;
@@ -2193,7 +2247,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
             const json = JSON.stringify(metaOf(state)); const parts = Math.max(1, Math.ceil(json.length / PART));
             for (let i = 1; i < parts; i++) await setDoc(this.ref('meta', 'state_' + i), { json: json.slice(i * PART, (i + 1) * PART) });
             const prev = await getDoc(this.ref('meta', 'state'));
-            await setDoc(this.ref('meta', 'state'), { v: 3, parts, json: json.slice(0, PART), updatedAt: new Date().toISOString() });
+            await setDoc(this.ref('meta', 'state'), { v: 3, parts, json: json.slice(0, PART), updatedAt: new Date().toISOString(), txCount: state.transactions.length });
             const oldParts = prev.exists() ? (prev.data().parts || 1) : 1;
             for (let i = parts; i < oldParts; i++) await deleteDoc(this.ref('meta', 'state_' + i));
             await this.savePending();
@@ -2203,7 +2257,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
           while (this.pending.ids.size || this.pending.removed.size) {
             const b = writeBatch(this.db); const chunk = [];
             for (const id of this.pending.removed) { if (chunk.length >= BATCH) break; b.delete(this.ref('transactions', id)); chunk.push(['r', id]); }
-            for (const id of this.pending.ids) { if (chunk.length >= BATCH) break; const t = byId.get(id); if (t) b.set(this.ref('transactions', id), clean(t)); chunk.push(['s', id]); }
+            for (const id of this.pending.ids) { if (chunk.length >= BATCH) break; const t = byId.get(id); if (t) b.set(this.ref('transactions', id), Object.assign(clean(t), { _u: Date.now() })); chunk.push(['s', id]); }
             report(done, total);
             await b.commit();
             chunk.forEach(([k, id]) => (k === 'r' ? this.pending.removed : this.pending.ids).delete(id));
@@ -3559,6 +3613,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
         const data = await store.load();
         if (!data) { S = null; return vWelcome(); }
         S = normalize(data);
+        const fixed = C.fixSavingsProducts(S);
+        if (fixed.length) { audit('Ziidi / Mali money treated as transfers', fixed.length + ' transactions'); setTimeout(() => { persist(fixed); toast(fixed.length + ' Ziidi / Mali transactions are now transfers, not income or spending'); }, 1500); }
         if (store.mode === 'firebase') { store.onProgress = (p) => { syncInfo = p; setSync('saved'); showSyncBanner(); }; store._state = S; if (store.pendingCount()) store.sync(); }
         render(); remind();
         if (window.FinNative) window.FinNative.afterBoot();
@@ -4096,10 +4152,66 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     return `<div class="sep"></div><h3>Phone</h3>
       <div class="item"><div class="grow"><div class="t">Read M-PESA messages</div><div class="d">${perms.sms === 'granted' ? 'Allowed' : 'Not allowed yet'}${st.smsLastSync ? ' · last checked ' + new Date(st.smsLastSync).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}</div></div><button class="btn sm g" data-act="phoneScan">${perms.sms === 'granted' ? 'Import' : 'Allow'}</button></div>
       <div class="item" data-act="phoneAuto"><div class="grow"><div class="t">Add new M-PESA messages automatically</div><div class="d">When a message arrives, and each time you open ZAYO</div></div>${on(st.smsAuto && perms.sms === 'granted')}</div>
-      <div class="item" data-act="phoneContacts"><div class="grow"><div class="t">Recognise people from my contacts</div><div class="d">Matches M-PESA names and numbers to your contacts on this phone. Contacts are never saved or uploaded.</div></div>${on(st.contactsOn && perms.contacts === 'granted')}</div>`;
+      <div class="item" data-act="phoneContacts"><div class="grow"><div class="t">Recognise people from my contacts</div><div class="d">Matches M-PESA names and numbers to your contacts on this phone. Contacts are never saved or uploaded.</div></div>${on(st.contactsOn && perms.contacts === 'granted')}</div>
+      <div class="item" data-act="updCheck"><div class="grow"><div class="t">App version ${upd.current ? '1.0.' + upd.current : ''}</div><div class="d">${upd.checking ? 'Checking for updates…' : upd.latest && upd.latest.n > upd.current ? 'ZAYO 1.0.' + upd.latest.n + ' is available' : upd.checkedAt ? 'Up to date · checked ' + new Date(upd.checkedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Tap to check for updates'}</div></div>${upd.latest && upd.latest.n > upd.current ? '<span class="chip o">Update</span>' : '<span class="chip">Check</span>'}</div>`;
+  }
+
+  // ---------- App updates: checks this app's GitHub releases and installs a newer APK ----------
+  const REPO = 'waikar-stack/ZAYO';
+  const upd = { current: 0, latest: null, checking: false, checkedAt: 0, busy: false };
+  async function checkUpdate(manual) {
+    if (!native || !Sms || upd.checking) return;
+    upd.checking = true; if (manual) X().render();
+    try {
+      if (!upd.current) { const info = await Sms.appInfo(); upd.current = +info.versionCode || 0; }
+      const r = await fetch('https://api.github.com/repos/' + REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' });
+      if (!r.ok) throw new Error('GitHub answered ' + r.status);
+      const j = await r.json(); const n = +(String(j.tag_name || '').match(/(\d+)$/) || [])[1] || 0;
+      const apk = (j.assets || []).find(a => /\.apk$/i.test(a.name || ''));
+      upd.latest = n && apk ? { n, url: apk.browser_download_url, size: apk.size, date: j.published_at, notes: await releaseNotes(j) } : null;
+      upd.checkedAt = Date.now();
+      if (upd.latest && upd.latest.n > upd.current) { showBar(); if (manual) updateSheet(); }
+      else if (manual) X().toast('You have the latest version (1.0.' + upd.current + ')');
+    } catch (e) { if (manual) X().toast('Could not check for updates: ' + (e.message || e)); }
+    upd.checking = false; X().render();
+  }
+  /** What changed: the commit messages since the installed version (public GitHub API, no sign-in). */
+  async function releaseNotes(rel) {
+    try {
+      const r = await fetch('https://api.github.com/repos/' + REPO + '/commits?per_page=15', { cache: 'no-store' }); if (!r.ok) return [];
+      const since = upd.current ? await fetch('https://api.github.com/repos/' + REPO + '/releases/tags/build-' + upd.current).then(x => x.ok ? x.json() : null).catch(() => null) : null;
+      const from = since && since.published_at ? since.published_at : null;
+      return (await r.json()).filter(c => !from || c.commit.committer.date > from).map(c => String(c.commit.message || '').split('\n')[0]).filter(m => m && !/^(Add files via upload|Delete |Create |Update )/i.test(m)).slice(0, 8);
+    } catch (e) { return []; }
+  }
+  function showBar() {
+    const v = upd.latest; if (!v) return;
+    try { if (localStorage.getItem('zayo.updLater') === String(v.n) && Date.now() - (+localStorage.getItem('zayo.updLaterAt') || 0) < 864e5) return; } catch (e) { }
+    let b = document.getElementById('updBar'); if (!b) { b = document.createElement('div'); b.id = 'updBar'; document.body.appendChild(b); }
+    b.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:40;background:#1F3D2F;color:#fff;border-radius:16px;padding:12px 14px;display:flex;align-items:center;gap:10px;box-shadow:0 8px 24px rgba(0,0,0,.18);font-size:14px';
+    b.innerHTML = `<div style="flex:1"><b>Update available</b><div style="opacity:.8;font-size:12.5px">ZAYO 1.0.${v.n} · you have 1.0.${upd.current}</div></div><button data-act="updLater" style="background:none;border:0;color:#fff;opacity:.8;font:inherit;padding:8px">Later</button><button data-act="updShow" style="background:#fff;color:#1F3D2F;border:0;border-radius:999px;font:inherit;font-weight:600;padding:8px 14px">Update</button>`;
+  }
+  function hideBar() { const b = document.getElementById('updBar'); if (b) b.remove(); }
+  function updateSheet() {
+    const v = upd.latest; if (!v) return;
+    hideBar();
+    X().sheet('Update ZAYO', `<div class="small" style="margin-bottom:10px">Version <b>1.0.${v.n}</b> is ready${v.size ? ' (' + (v.size / 1048576).toFixed(1) + ' MB)' : ''}. You have 1.0.${upd.current}. Your data stays on your phone and in your account — updating doesn't remove anything.</div>
+      ${v.notes && v.notes.length ? `<h3 style="margin:6px 0">What's new</h3><ul class="small" style="margin:0 0 12px;padding-left:18px">${v.notes.map(n => `<li>${X().esc(n)}</li>`).join('')}</ul>` : ''}
+      <div class="btns"><button class="btn p" data-act="updInstall" ${upd.busy ? 'disabled' : ''}>${upd.busy ? 'Downloading…' : 'Download and install'}</button><button class="btn" data-act="updLater">Later</button></div>
+      <div class="tiny muted" style="margin-top:10px">Android will ask you to confirm the install. The first time, it may ask you to allow installs from ZAYO, and Play Protect may show a warning because the app isn't from the Play Store — tap “More details → Install anyway”.</div>`);
+  }
+  async function installUpdate() {
+    const v = upd.latest; if (!v || upd.busy) return;
+    upd.busy = true; updateSheet();
+    try { await Sms.installUpdate({ url: v.url, name: 'ZAYO 1.0.' + v.n }); X().toast('Downloading the update… the installer opens when it’s ready'); }
+    catch (e) { upd.busy = false; X().toast('Opening the download in your browser'); window.open(v.url, '_system'); }
   }
 
   const A = {
+    updCheck: () => { if (upd.latest && upd.latest.n > upd.current) updateSheet(); else checkUpdate(true); },
+    updShow: () => updateSheet(),
+    updInstall: () => installUpdate(),
+    updLater: () => { try { localStorage.setItem('zayo.updLater', String(upd.latest ? upd.latest.n : '')); localStorage.setItem('zayo.updLaterAt', String(Date.now())); } catch (e) { } hideBar(); X().closeSheet(); },
     phoneScan: () => scanSheet(),
     phoneScanRange: (el) => scanRange(+el.dataset.m),
     phoneAuto: async () => {
@@ -4120,10 +4232,12 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     if (!native) return;
     await refreshPerms(); await loadContacts();
     if (settings().smsAuto) { listen(); autoSync(); }
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { autoSync(); } });
+    try { Sms.addListener('updateStatus', (e) => { upd.busy = false; if (e && e.status === 'failed') X().toast('Download failed — try again'); }); } catch (e) { }
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { autoSync(); if (Date.now() - upd.checkedAt > 6 * 3600e3) checkUpdate(false); } });
   }
   function contactFor(name, number) { return contacts ? C.matchContact(contacts, name, number) : null; }
 
+  if (native) setTimeout(() => checkUpdate(false), 4000); // check for a newer release shortly after the app opens
   window.FinNative = { native, settingsCard, A, afterBoot, contactFor };
 })();
 
