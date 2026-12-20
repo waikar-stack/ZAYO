@@ -690,7 +690,22 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     return { income: round2(income), spend: round2(spend), saved: round2(saved), net: round2(income - spend), byCat, bySub, ids };
   }
 
+  /** Savings & investment accounts (not chamas) never go below zero: when more comes out than ZAYO saw going in,
+   *  the extra is interest / growth the fund paid (e.g. Ziidi or Mali interest credited inside the fund). */
+  const growsAcc = (a) => !!a && (a.type === 'savings' || a.type === 'investment') && a.kind !== 'chama';
+  function impliedInterest(state, account, asOf) {
+    const ev = []; let bal = account.opening || 0;
+    const list = state.transactions.filter(t => active(t) && !(asOf && t.date >= asOf) && !(account.openingDate && t.date < account.openingDate) && (t.accountId === account.id || (t.direction === 'transfer' && t.toAccountId === account.id)))
+      .sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.toAccountId === account.id ? -1 : 1)); // same moment: money in first
+    for (const t of list) {
+      if (t.accountId === account.id) { if (t.direction === 'in') bal += t.amount; else if (t.direction === 'out' || t.direction === 'transfer') bal -= t.amount; if (t.type !== 'fuliza') bal -= (t.fee || 0); }
+      if (t.direction === 'transfer' && t.toAccountId === account.id) bal += t.amount;
+      if (bal < -0.005) { ev.push({ date: t.date, amount: round2(-bal), txId: t.id }); bal = 0; }
+    }
+    return { balance: round2(bal), interest: round2(ev.reduce((x, e) => x + e.amount, 0)), events: ev };
+  }
   function accountBalance(state, account, asOf) {
+    if (growsAcc(account)) return impliedInterest(state, account, asOf).balance;
     let bal = account.opening || 0;
     for (const t of state.transactions) {
       if (!active(t)) continue;
@@ -1771,7 +1786,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     CATEGORIES, CATEGORY_COLORS, NON_SPEND, ACCOUNT_TYPES, LIQUID_TYPES, DEFAULT_ENVELOPES, ENVELOPE_GROUPS, TYPE_LABELS, REVIEW_THRESHOLD,
     uid, round2, num, fmt, toISO, dateOnly, parseISO, monthKey, addDays, addMonths, daysInMonth, startOfDay, diffDays, monthStart, lastMonths, monthRange, partyKey, mean, median,
     splitMessages, parseSms, categorize, needsReview, prepareImport, applyReversals, matchOwnAccount, fixSavingsProducts, savingsProduct,
-    active, isSpend, isIncome, isSaving, expenseItems, periodTotals, annotate, accountBalance, lastReportedBalance, computeBalances, fulizaOutstanding, liabilityBalance, netWorth, netWorthHistory,
+    active, isSpend, isIncome, isSaving, expenseItems, periodTotals, annotate, accountBalance, impliedInterest, growsAcc, lastReportedBalance, computeBalances, fulizaOutstanding, liabilityBalance, netWorth, netWorthHistory,
     occurrences, eventInstances, isEventPaid, nextPayday, lastPayday, payCycles, scheduledPayday, avgDailyDiscretionary, upcomingCommitments, safeToSpend, forecast, beforePaydayForecast,
     allocate, envelopeFor, envelopeStatus, periodBounds, budgetStatus, categoryHistory, suggestBudgets, goalStats,
     detectSubscriptions, detectUnusual, isCommitted, behaviour, emergencyCoverage, healthScore, milestones, summary, recommendations, simulate, ask,
@@ -4827,7 +4842,9 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
       else if (t.accountId === a.id && t.direction === 'in') { if (t.category === 'Income' || t.subcategory === 'Balance adjustment') growth += t.amount; else dep += t.amount; }
       else if (t.accountId === a.id && (t.direction === 'out' || t.direction === 'transfer')) wd += t.amount + (t.fee || 0);
     });
-    return { dep: C.round2(dep), wd: C.round2(wd), growth: C.round2(growth), net: C.round2(dep - wd) };
+    // Interest the fund paid that ZAYO only sees when it's withdrawn (more out than in)
+    if (C.growsAcc(a)) C.impliedInterest(S, a).events.forEach(e => { if (e.date >= from && e.date < to) growth += e.amount; });
+    return { dep: C.round2(dep), wd: C.round2(wd), growth: C.round2(growth), net: C.round2(dep + growth - wd) };
   }
   /** Totals since the account's start date: money paid in, withdrawn and interest/growth. */
   function sinceStart(a) {
@@ -4854,7 +4871,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
           ${tgt ? `<div style="margin-top:8px">${barHtml(Math.max(0, x.m.net) / tgt, x.m.net >= tgt ? '' : 'o')}<div class="tiny muted">${fmt(Math.max(0, x.m.net))} of ${fmt(tgt)} this month${x.m.net >= tgt ? ' ✓' : ' · ' + fmt(tgt - Math.max(0, x.m.net)) + ' to go'}${a.saveDay ? ' · due on the ' + a.saveDay + ordinal(a.saveDay) : ''}</div></div>` : `<div class="tiny muted" style="margin-top:6px">This month: ${x.m.net >= 0 ? '+' : ''}${fmt(x.m.net)} · <a href="#" data-act="svOpen" data-id="${a.id}">set a monthly target</a></div>`}
           <div class="row" style="gap:4px;align-items:flex-end;height:36px;margin-top:8px">${x.hist.map((v, i) => `<div title="${fmt(v)}" style="flex:1;height:${Math.max(2, Math.abs(v) / maxH * 34)}px;background:${v >= 0 ? '#6E9B7E' : '#B5483D'};border-radius:3px;opacity:${i === 5 ? 1 : .6}"></div>`).join('')}</div>
           <div class="tiny muted">Money in, less withdrawals, last 6 months</div>
-          ${(() => { const z = sinceStart(a); return `<div class="row between small" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)"><span class="muted">${z.start ? 'Paid in since ' + dd(z.start, { month: 'short', year: 'numeric' }) : 'Paid in (all time)'}</span><b class="num">${fmt(z.dep)}</b></div>${z.wd || z.growth ? `<div class="tiny muted" style="text-align:right">${z.wd ? 'withdrawn ' + fmt(z.wd) : ''}${z.wd && z.growth ? ' · ' : ''}${z.growth ? 'interest ' + fmt(z.growth) : ''}</div>` : ''}`; })()}</div>`; }).join('')}
+          ${(() => { const z = sinceStart(a); return `<div class="row between small" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)"><span class="muted">${z.start ? 'Paid in since ' + dd(z.start, { month: 'short', year: 'numeric' }) : 'Paid in (all time)'}</span><b class="num">${fmt(z.dep)}</b></div>${z.wd || z.growth ? `<div class="tiny muted" style="text-align:right">${z.wd ? 'withdrawn ' + fmt(z.wd) : ''}${z.wd && z.growth ? ' · ' : ''}${z.growth ? 'interest earned ' + fmt(z.growth) : ''}</div>` : ''}`; })()}</div>`; }).join('')}
       ${holdings.length ? `<div class="card"><h3>Other holdings <small><a href="#" data-act="nav" data-v="markets">Portfolio</a></small></h3>${holdings.map(h => `<div class="row between small" style="padding:5px 0"><span>${esc(h.name)}</span><span class="num">${fmt(+h.currentValue || 0)}</span></div>`).join('')}</div>` : ''}`;
   }
   const ordinal = (n) => { n = +n; return (n % 100 >= 11 && n % 100 <= 13) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'); };
