@@ -679,7 +679,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     // salary receipt days (one per day, salary of at least a third of the expected amount) — drives the pay cycle
     if (state.settings) {
       const exp = +state.settings.expectedSalary || 0;
-      const days = [...new Set(state.transactions.filter(t => isIncome(t) && t.subcategory === 'Salary' && (!exp || t.amount >= exp / 3)).map(t => t.date.slice(0, 10)))].sort();
+      const days = [...new Set(state.transactions.filter(t => isIncome(t) && t.subcategory === 'Salary' && (!exp || t.amount >= exp / 3)).map(t => t.date.slice(0, 10)).concat((state.settings.salaryLog || []).map(x => x.date)))].sort();
       // a salary paid in two parts a few days apart counts once (the first part starts the cycle)
       const firsts = days.filter((d, i) => i === 0 || diffDays(parseISO(days[i - 1]), parseISO(d)) > 10);
       Object.defineProperty(state.settings, '_salary', { value: firsts, writable: true, enumerable: false, configurable: true });
@@ -3266,6 +3266,34 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
         <button class="btn p" type="submit">Add subcategory</button></form>
       ${isCustomCat(cat) ? `<div class="sep"></div><button class="btn" data-act="catDel" data-c="${esc(cat)}">Remove “${esc(cat)}”</button><div class="tiny muted" style="margin-top:6px">${n ? n + ' transaction' + (n === 1 ? '' : 's') + ' will move to Other.' : 'No transactions use it.'}</div>` : ''}`);
   }
+  // ---------- Actual salary: see what ZAYO counted, and record the real date and amount ----------
+  function salaryList() {
+    const byDay = {};
+    S.transactions.filter(t => C.isIncome(t) && t.subcategory === 'Salary').forEach(t => { const d = t.date.slice(0, 10); (byDay[d] = byDay[d] || { date: d, amount: 0, txs: 0 }).amount += t.amount; byDay[d].txs++; });
+    (S.settings.salaryLog || []).forEach(x => { const r = byDay[x.date] = byDay[x.date] || { date: x.date, amount: 0, txs: 0 }; r.manual = x; if (!r.txs) r.amount = x.amount; });
+    return Object.values(byDay).sort((a, b) => a.date < b.date ? 1 : -1);
+  }
+  function salaryBlock() {
+    const l = salaryList().slice(0, 4);
+    return `<div style="margin-top:12px"><div class="row between"><b class="small">Salary received</b><button class="btn sm p" type="button" data-act="salNew">${ic.plus}Record actual salary</button></div>
+      <div class="list" style="margin:8px 0 4px">${l.map(r => `<div class="item" style="cursor:default"><div class="grow"><div class="t">${fmt(r.amount)}</div><div class="d">${dlong(r.date)}${r.manual ? ' · <span class="chip">entered by you</span>' : ' · from ' + r.txs + ' transaction' + (r.txs === 1 ? '' : 's')}</div></div>${r.manual ? `<button class="btn sm ghost" type="button" data-act="salDel" data-d="${r.date}">Remove</button>` : ''}</div>`).join('') || '<div class="empty small">No salary found yet. Record it here, or set a transaction’s category to Income › Salary.</div>'}</div>
+      <div class="tiny muted">Your pay cycle starts on the day your salary actually arrives.</div><div class="sep"></div></div>`;
+  }
+  function salSheet() {
+    const today = C.dateOnly(new Date()); const st = S.settings;
+    const near = S.transactions.filter(t => C.active(t) && t.direction === 'in' && t.date.slice(0, 10) >= C.dateOnly(C.addDays(new Date(), -45))).sort((a, b) => b.amount - a.amount).slice(0, 25);
+    sheet('Record actual salary', `<form data-form="salSave">
+      <div class="frow"><label class="f"><span>Date it arrived</span><input class="in" name="date" type="date" required value="${today}"></label><label class="f"><span>Net amount (KES)</span><input class="in" name="amount" type="number" min="1" step="any" required value="${st.expectedSalary || ''}"></label></div>
+      <label class="f"><span>Where is it in ZAYO?</span><select class="in" name="how" data-in="salHow">
+        <option value="tx">It’s already a transaction — mark it as salary</option>
+        <option value="add">It went to an account ZAYO doesn’t see — add it</option>
+        <option value="date">Just set my pay date (don’t add money)</option></select></label>
+      <label class="f" data-sal="tx"><span>Which transaction?</span><select class="in" name="txId"><option value="">Choose…</option>${near.map(t => `<option value="${t.id}">${fmt(t.amount)} · ${esc(t.party || C.TYPE_LABELS[t.type] || '')} · ${dlong(t.date)}${t.subcategory === 'Salary' ? ' (salary)' : ''}</option>`).join('')}</select></label>
+      <label class="f" data-sal="add" style="display:none"><span>Account</span><select class="in" name="accountId">${S.accounts.filter(a => !a.archived).map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
+      <label class="check"><input type="checkbox" name="setExpected" ${st.expectedSalary ? '' : 'checked'}> Use this as my expected monthly salary</label>
+      <button class="btn p" type="submit" style="margin-top:10px">Save</button></form>`);
+  }
+
   // Settings sections are collapsible; which ones are open is remembered on this device.
   const SEC_KEY = 'zayo.settingsOpen';
   const secOpen = (() => { try { return new Set(JSON.parse(localStorage.getItem(SEC_KEY) || '["app"]')); } catch (e) { return new Set(['app']); } })();
@@ -3279,7 +3307,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   function vSettings() {
     const st = S.settings; const fb = store.mode === 'firebase'; const N = window.FinNative;
     const app = N && N.appInfo ? N.appInfo() : null;
-    const profile = `<form data-form="settings" style="margin-top:12px">
+    const profile = `${salaryBlock()}<form data-form="settings" style="margin-top:12px">
       <label class="f"><span>Your name</span><input class="in" name="name" value="${esc(st.name)}"></label>
       <div class="frow"><label class="f"><span>Usual payday (day of month)</span><input class="in" name="payday" type="number" min="1" max="31" value="${st.payday}"></label><label class="f"><span>Expected net salary</span><input class="in" name="expectedSalary" type="number" min="0" value="${st.expectedSalary}"></label></div>
       <label class="f"><span>Pay cycle starts</span><select class="in" name="cycleMode"><option value="salary" ${st.cycleMode !== 'fixed' ? 'selected' : ''}>When my salary actually arrives (recommended)</option><option value="fixed" ${st.cycleMode === 'fixed' ? 'selected' : ''}>Always on the usual payday</option></select></label>
@@ -3308,7 +3336,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       ${sec('cats', '🏷️', 'Categories', `${CAT_NAMES.length} categories${nCustom ? ' · ' + nCustom + ' of yours' : ''}`, catCard())}
       ${sec('cloud', '☁️', 'Account & cloud sync', fb ? esc(user.email || 'Signed in') : 'Local mode — this device only', cloud)}
       ${N && N.native ? sec('phone', '💬', 'Phone & M-PESA messages', 'Reading messages, auto-import, contacts', phone) : ''}
-      ${sec('remind', '🔔', 'Reminders', 'Notifications for bills that are due', `<div class="small muted" style="margin:12px 0 8px">Get a notification when a bill is within its reminder window (while ZAYO is open or installed).</div><button class="btn" data-act="notify">Enable reminders</button>`)}
+      ${(() => { const nat = N && N.native; const on = nat ? !!st.remindersOn : ('Notification' in window && Notification.permission === 'granted'); return sec('remind', '🔔', 'Reminders', on ? 'On — notifications before bills are due' : 'Off', `<div class="small muted" style="margin:12px 0 8px">${nat ? 'Phone notifications before bills, savings and chama contributions are due — they arrive even when ZAYO is closed. Each bill’s reminder days are set on the calendar.' : 'Get a notification when a bill is within its reminder window (while ZAYO is open in this browser).'}</div><button class="btn ${on ? '' : 'p'}" data-act="notify">${on ? 'Send a test reminder' : 'Turn on reminders'}</button>`); })()}
       ${sec('data', '💾', 'Your data & backup', 'Export, back up, restore or delete', data)}
       ${sec('rules', '🧠', 'Learned rules', nRules ? nRules + ' merchants remembered' : 'None yet', rules)}
       ${sec('audit', '🕘', 'Audit history', S.audit.length ? 'Last: ' + esc(S.audit[0].action) : 'Nothing yet', audit)}
@@ -3351,6 +3379,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 
   // ---------- Actions ----------
   const A = {
+    salNew: () => salSheet(),
+    salDel: (el) => { S.settings.salaryLog = (S.settings.salaryLog || []).filter(x => x.date !== el.dataset.d); audit('Salary record removed', el.dataset.d); persist([]); render(); },
     catNew: () => catSheet(''),
     catEdit: (el) => catSheet(el.dataset.c),
     subDel: (el) => {
@@ -3475,15 +3505,15 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       if (S && S.transactions.length && el && !confirmInline(el, 'Tap again to replace your data')) return;
       const old = S ? S.transactions.map(t => t.id) : [];
       S = normalize(window.FinSample.build(new Date())); delete S._sampleSms; if (window.FinMarkets) window.FinMarkets.reset();
-      old.forEach(id => removed.add(id)); persist('all'); go('overview'); toast('Sample data loaded — 6 months of Kenyan finances');
+      old.forEach(id => removed.add(id)); persist('all'); go('overview'); toast('Sample data loaded — 6 months of Kenyan finances'); if (window.FinNative) window.FinNative.afterBoot();
     },
-    startFresh: () => { S = blankState(user && user.displayName); persist('all'); go('accounts'); toast('Add your accounts, then import M-PESA messages'); },
+    startFresh: () => { S = blankState(user && user.displayName); persist('all'); go('accounts'); toast('Add your accounts, then import M-PESA messages'); if (window.FinNative) window.FinNative.afterBoot(); },
     wipe: () => sheet('Delete all data', `<form data-form="wipe"><div class="alert r">${ic.warn}<div>This permanently deletes every transaction, goal, budget and setting${store.mode === 'firebase' ? ' from the cloud' : ' on this device'}. Export a backup first if you might need it.</div></div><label class="f"><span>Type DELETE to confirm</span><input class="in" name="confirm" autocomplete="off"></label><button class="btn d" type="submit">Delete everything</button></form>`),
     copyCsv: async () => { try { await navigator.clipboard.writeText(C.toCSV(C.txExportRows(S))); toast('CSV copied — paste into Excel or Sheets'); } catch (e) { toast('Copy was blocked by the browser'); } },
     delRule: (el) => { delete S.rules[el.dataset.k]; audit('Rule forgotten', el.dataset.k); persist([]); render(); },
     signIn: async () => { try { await store.signIn(); } catch (e) { vLogin(e.message); } },
     signOut: async () => { await flush(); await store.signOut(); S = null; },
-    notify: async () => { if (!('Notification' in window)) return toast('Notifications are not supported in this browser'); const p = await Notification.requestPermission(); toast(p === 'granted' ? 'Reminders on' : 'Reminders blocked in browser settings'); if (p === 'granted') remind(); }
+    notify: async () => { if (window.FinNative && window.FinNative.native) return window.FinNative.enableReminders(); if (!('Notification' in window)) return toast('This browser can’t show notifications. Install the ZAYO Android app for reminders.'); const p = await Notification.requestPermission(); toast(p === 'granted' ? 'Reminders on' : 'Reminders blocked in browser settings'); if (p === 'granted') remind(); }
   };
   function confirmInline(el, msg) { if (el.dataset.armed) return true; el.dataset.armed = '1'; const t = el.textContent; el.textContent = msg; setTimeout(() => { if (el.isConnected) { el.textContent = t; delete el.dataset.armed; } }, 3000); return false; }
 
@@ -3509,6 +3539,22 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 
   // ---------- Forms ----------
   const F = {
+    salSave: (fd) => {
+      const date = fd.get('date'); const amount = C.round2(+fd.get('amount') || 0); const how = fd.get('how'); if (!date || !amount) return;
+      const changed = [];
+      if (how === 'tx') {
+        const t = S.transactions.find(x => x.id === fd.get('txId')); if (!t) return toast('Choose the transaction that was your salary');
+        Object.assign(t, { category: 'Income', subcategory: 'Salary', verified: true, confidence: 1, method: 'manual' }); changed.push(t.id);
+      } else if (how === 'add') {
+        const t = { id: C.uid(), type: 'manual', source: 'manual', direction: 'in', amount, fee: 0, date: date + 'T09:00', accountId: fd.get('accountId'), party: 'Salary', note: 'Salary (entered by hand)', category: 'Income', subcategory: 'Salary', verified: true, confidence: 1, method: 'manual', createdAt: new Date().toISOString() };
+        S.transactions.push(t); changed.push(t.id); try { autoAllocate([t]); } catch (e) { }
+      } else {
+        S.settings.salaryLog = (S.settings.salaryLog || []).filter(x => x.date !== date).concat([{ date, amount }]).sort((a, b) => a.date < b.date ? -1 : 1);
+      }
+      if (fd.get('setExpected') === 'on') S.settings.expectedSalary = amount;
+      audit('Salary recorded', fmt(amount) + ' on ' + date + (how === 'date' ? ' (pay date only)' : ''));
+      persist(changed); closeSheet(); render(); toast('Salary recorded · your pay cycle starts ' + dlong(date));
+    },
     catAdd: (fd) => {
       const name = String(fd.get('name') || '').trim().replace(/\s+/g, ' ').replace(/[›<>]/g, '');
       if (!name) return; const exists = Object.keys(C.CATEGORIES).find(k => k.toLowerCase() === name.toLowerCase());
@@ -3609,6 +3655,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     txq: (el) => { U.tx.q = el.value; U.tx.limit = 120; refreshTxList(); },
     txcat: (el) => { U.tx.cat = el.value; refreshTxList(); }, txacc: (el) => { U.tx.acc = el.value; refreshTxList(); }, txmonth: (el) => { U.tx.month = el.value; refreshTxList(); },
     catSel: (el) => { const s = document.getElementById('subSel'); if (s) s.innerHTML = subOptions(el.value); },
+    salHow: (el) => { document.querySelectorAll('#scrim [data-sal]').forEach(x => { x.style.display = x.dataset.sal === el.value ? '' : 'none'; }); },
     relSel: (el) => { const [c, sb] = REL_DEFAULT_CAT[el.value] || ['Other', 'Uncategorised']; const f = el.form; f.category.value = c; f.subcategory.innerHTML = subOptions(c, sb); },
     tplName: (el) => { U.tplDraft.name = el.value; },
     tplRule: (el, ev) => { const r = U.tplDraft.rules.find(x => x.id === el.dataset.i); r[el.dataset.f] = el.dataset.f === 'envelope' || el.dataset.f === 'mode' ? el.value : +el.value; if (ev.type === 'change') sheetBody(tplSheet()); },
@@ -4194,7 +4241,8 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     return `<div class="sep"></div><h3>Phone</h3>
       <div class="item"><div class="grow"><div class="t">Read M-PESA messages</div><div class="d">${perms.sms === 'granted' ? 'Allowed' : 'Not allowed yet'}${st.smsLastSync ? ' · last checked ' + new Date(st.smsLastSync).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}</div></div><button class="btn sm g" data-act="phoneScan">${perms.sms === 'granted' ? 'Import' : 'Allow'}</button></div>
       <div class="item" data-act="phoneAuto"><div class="grow"><div class="t">Add new M-PESA messages automatically</div><div class="d">When a message arrives, and each time you open ZAYO</div></div>${on(st.smsAuto && perms.sms === 'granted')}</div>
-      <div class="item" data-act="phoneContacts"><div class="grow"><div class="t">Recognise people from my contacts</div><div class="d">Matches M-PESA names and numbers to your contacts on this phone. Contacts are never saved or uploaded.</div></div>${on(st.contactsOn && perms.contacts === 'granted')}</div>`;
+      <div class="item" data-act="phoneContacts"><div class="grow"><div class="t">Recognise people from my contacts</div><div class="d">Matches M-PESA names and numbers to your contacts on this phone. Contacts are never saved or uploaded.</div></div>${on(st.contactsOn && perms.contacts === 'granted')}</div>
+      <div class="item" data-act="permOpen"><div class="grow"><div class="t">App permissions</div><div class="d">Messages, contacts and notifications</div></div><span class="chip">Review</span></div>`;
   }
 
   /** Settings › App & updates. */
@@ -4265,6 +4313,9 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   }
 
   const A = {
+    permAll: () => permAll(),
+    permLater: () => { try { localStorage.setItem(PERM_KEY, '1'); } catch (e) { } X().closeSheet(); X().toast('You can allow these any time in Settings › Phone & M-PESA messages'); },
+    permOpen: async () => { await refreshPerms(); permSheet(await notifStatus()); },
     updCheck: () => { if (upd.latest && upd.latest.n > upd.current) updateSheet(); else checkUpdate(true); },
     updShow: () => updateSheet(),
     updCheckNow: () => checkUpdate(true),
@@ -4286,17 +4337,98 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     }
   };
 
+  // ---------- Reminders as real Android notifications (the app's browser has no notification support) ----------
+  async function notifStatus() { try { return await Sms.notifStatus(); } catch (e) { return { enabled: false, needsPermission: true }; } }
+  async function enableReminders(quiet) {
+    if (!Sms) return false;
+    let st = await notifStatus();
+    if (!st.enabled && st.needsPermission) { try { await ask('notifications'); } catch (e) { } st = await notifStatus(); }
+    const S = X().getS();
+    if (!st.enabled) { if (!quiet) X().toast('Notifications are off for ZAYO. Turn them on in Android Settings › Apps › ZAYO › Notifications.'); return false; }
+    if (S) { S.settings.remindersOn = true; X().persist([]); }
+    await scheduleReminders();
+    if (!quiet) { try { await Sms.notifyNow({ title: 'Reminders are on', body: 'ZAYO will remind you before bills, savings and chama contributions are due.' }); } catch (e) { } X().toast('Reminders on'); X().render(); }
+    return true;
+  }
+  let lastSched = 0;
+  async function scheduleReminders() {
+    const S = X().getS(); const C = window.FinCore; if (!Sms || !S || !S.settings.remindersOn) return;
+    const now = Date.now(); const today = new Date(); const items = [];
+    let shown = {}; try { shown = JSON.parse(localStorage.getItem('zayo.nshown') || '{}'); } catch (e) { }
+    C.eventInstances(S, today, C.addDays(today, 30)).filter(x => !x.paid && x.ev.direction !== 'in').forEach(x => {
+      const due = C.parseISO(x.date); const at = new Date(due); at.setDate(at.getDate() - (x.ev.reminderDays || 2)); at.setHours(9, 0, 0, 0);
+      let when = at.getTime(); const key = x.ev.id + '|' + x.date;
+      if (when < now) { if (shown[key] || due.getTime() + 864e5 < now) return; when = now + 60e3 * (items.length + 1); shown[key] = 1; } // already in its reminder window: remind once, soon
+      const days = C.diffDays(today, due); const amt = x.amount != null ? x.amount : x.ev.amount;
+      items.push({ at: when, title: (x.ev.title || 'Bill') + (days <= 0 ? ' is due today' : days === 1 ? ' is due tomorrow' : ' is due ' + due.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })), body: (amt ? 'KES ' + Math.round(amt).toLocaleString('en-KE') + ' · ' : '') + 'Tap to open ZAYO' });
+    });
+    try { localStorage.setItem('zayo.nshown', JSON.stringify(shown)); } catch (e) { }
+    items.sort((a, b) => a.at - b.at);
+    try { await Sms.scheduleReminders({ items: items.slice(0, 60) }); lastSched = now; } catch (e) { console.warn('ZAYO reminders', e); }
+  }
+
+  // ---------- First run: ask for the phone permissions ZAYO uses, in one place ----------
+  const PERM_KEY = 'zayo.permsAsked';
+  async function firstRunPermissions() {
+    try { if (localStorage.getItem(PERM_KEY)) return; } catch (e) { }
+    await refreshPerms(); const n = await notifStatus();
+    if (perms.sms === 'granted' && perms.contacts === 'granted' && n.enabled) { try { localStorage.setItem(PERM_KEY, '1'); } catch (e) { } return; }
+    permSheet(n);
+  }
+  function permSheet(n) {
+    const chip = (ok) => ok ? '<span class="chip g">Allowed</span>' : '<span class="chip">Not yet</span>';
+    const row = (icon, t, d, ok) => `<div class="item" style="cursor:default;align-items:flex-start"><span style="font-size:22px;width:34px;flex:none">${icon}</span><div class="grow"><div class="t">${t}</div><div class="d">${d}</div></div>${chip(ok)}</div>`;
+    X().sheet('Set up ZAYO on this phone', `<div class="small" style="margin-bottom:10px">ZAYO works best with these permissions. Android will ask you for each one — you can change them any time in Settings.</div>
+      <div class="list" style="margin-bottom:12px">
+        ${row('💬', 'M-PESA messages', 'Reads only M-PESA messages to add your transactions automatically. Other messages are ignored, and nothing is sent anywhere.', perms.sms === 'granted')}
+        ${row('👥', 'Contacts', 'Shows friends’ and family’s names on payments. Contacts stay on your phone and are never uploaded.', perms.contacts === 'granted')}
+        ${row('🔔', 'Notifications', 'Reminders before bills, savings and chama contributions are due.', n && n.enabled)}
+      </div>
+      <div class="btns"><button class="btn p" data-act="permAll">Continue</button><button class="btn" data-act="permLater">Not now</button></div>
+      <div class="tiny muted" style="margin-top:10px">ZAYO never asks for your M-PESA PIN and can't move money.</div>`);
+  }
+  async function permAll() {
+    let sms = perms.sms === 'granted', ct = perms.contacts === 'granted';
+    try { if (!sms) sms = await ask('sms'); } catch (e) { }
+    try { if (!ct) ct = await ask('contacts'); } catch (e) { }
+    X().closeSheet();
+    const rem = await enableReminders(true);
+    const pend = { sms, contacts: ct, reminders: rem };
+    try { localStorage.setItem(PERM_KEY, '1'); localStorage.setItem('zayo.permApply', JSON.stringify(pend)); } catch (e) { }
+    applyPermChoices();
+    X().toast([sms ? 'M-PESA messages ✓' : '', ct ? 'contacts ✓' : '', rem ? 'reminders ✓' : ''].filter(Boolean).join(' · ') || 'You can allow these later in Settings');
+    X().render();
+  }
+  /** Turns on the matching features once data has loaded (the permission screen can appear before sign-in). */
+  function applyPermChoices() {
+    const S = X().getS(); if (!S) return; let pend = null;
+    try { pend = JSON.parse(localStorage.getItem('zayo.permApply') || 'null'); } catch (e) { }
+    if (!pend) return;
+    const st = S.settings;
+    if (pend.sms && perms.sms === 'granted' && !st.smsAuto) { st.smsAuto = true; st.smsLastSync = st.smsLastSync || Date.now(); listen(); }
+    if (pend.contacts && perms.contacts === 'granted' && !st.contactsOn) { st.contactsOn = true; loadContacts(); }
+    if (pend.reminders && !st.remindersOn) { st.remindersOn = true; scheduleReminders(); }
+    try { localStorage.removeItem('zayo.permApply'); } catch (e) { }
+    X().persist([]);
+  }
+
+  let booted = false;
   async function afterBoot() {
     if (!native) return;
-    await refreshPerms(); await loadContacts();
+    await refreshPerms();
+    applyPermChoices();
+    if (settings().remindersOn) scheduleReminders();
+    await loadContacts();
     if (settings().smsAuto) { listen(); autoSync(); }
+    if (booted) return; booted = true;
     try { Sms.addListener('updateStatus', (e) => { upd.busy = false; if (e && e.status === 'failed') X().toast('Download failed — try again'); }); } catch (e) { }
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { autoSync(); if (Date.now() - upd.checkedAt > 6 * 3600e3) checkUpdate(false); } });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { autoSync(); if (Date.now() - upd.checkedAt > 6 * 3600e3) checkUpdate(false); if (Date.now() - lastSched > 3600e3) scheduleReminders(); } });
   }
   function contactFor(name, number) { return contacts ? C.matchContact(contacts, name, number) : null; }
 
   if (native) setTimeout(() => checkUpdate(false), 4000); // check for a newer release shortly after the app opens
-  window.FinNative = { native, settingsCard, appCard, appInfo, A, afterBoot, contactFor };
+  if (native) setTimeout(() => firstRunPermissions(), 1800); // first time on this phone: ask for permissions in one place
+  window.FinNative = { native, settingsCard, appCard, appInfo, A, afterBoot, contactFor, enableReminders, scheduleReminders };
 })();
 
 </script>
