@@ -263,8 +263,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   // Categories that are not "spending"
   const NON_SPEND = new Set(['Income', 'Savings', 'Investments', 'Transfer']);
   const NON_SPEND_SUB = new Set(['Fuliza repayment', 'Balance adjustment']);
-  const LIQUID_TYPES = new Set(['mpesa', 'bank', 'cash', 'wallet']);
-  const ACCOUNT_TYPES = { mpesa: 'M-PESA', bank: 'Bank account', cash: 'Cash', wallet: 'Mobile wallet', savings: 'Savings account', investment: 'Investment account' };
+  const LIQUID_TYPES = new Set(['mpesa', 'bank', 'cash', 'wallet', 'held']);
+  const ACCOUNT_TYPES = { mpesa: 'M-PESA', bank: 'Bank account', cash: 'Cash', wallet: 'Mobile wallet', held: 'Money with someone else', savings: 'Savings account', investment: 'Investment account' };
 
   const DEFAULT_ENVELOPES = [
     { id: 'rent', name: 'Rent', group: 'Essential', match: [['Housing', 'Rent']] },
@@ -584,6 +584,19 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     Object.assign(tx, { category: 'Transfer', subcategory: 'Between own accounts', confidence: 0.97, method: 'own account' });
     return true;
   }
+  /** After adding an account with "names in SMS" (a bank, or money held by your wife), turn earlier M-PESA payments
+   *  to / from those names into transfers between your own accounts. Returns the ids changed. */
+  function relinkOwnAccount(state, acc, fromDate) {
+    const changed = []; if (!acc || !(acc.aliases || []).length) return changed;
+    state.transactions.forEach(t => {
+      if (t.deleted || t.verified && t.category !== 'Income' && acc.type !== 'held' || (t.direction !== 'in' && t.direction !== 'out') || !['sent', 'paybill', 'received', 'buygoods'].includes(t.type)) return;
+      if (fromDate && t.date.slice(0, 10) < fromDate) return;
+      if (t.accountId === acc.id) return;
+      const own = matchOwnAccount(t, [acc]);
+      if (own && asProductTransfer(t, acc)) changed.push(t.id);
+    });
+    return changed;
+  }
   /** One-off repair for transactions imported before Ziidi / Mali were recognised. Returns the ids it changed. */
   function fixSavingsProducts(state) {
     const changed = []; if (!state || !state.transactions) return changed;
@@ -754,7 +767,11 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 
   function computeBalances(state) {
     annotate(state);
-    const accounts = state.accounts.filter(a => !a.archived).map(a => ({ account: a, balance: accountBalance(state, a), reported: a.type === 'mpesa' ? lastReportedBalance(state, a) : null }));
+    const accounts = state.accounts.filter(a => !a.archived).map(a => {
+      const calc = accountBalance(state, a); const reported = a.type === 'mpesa' ? lastReportedBalance(state, a) : null;
+      // M-PESA: the balance in the latest M-PESA message is the truth; the calculated figure is kept to spot missing / wrong transactions
+      return { account: a, balance: reported ? reported.amount : calc, calc, reported };
+    });
     const liquid = accounts.filter(x => LIQUID_TYPES.has(x.account.type)).reduce((s, x) => s + x.balance, 0);
     const savings = accounts.filter(x => x.account.type === 'savings').reduce((s, x) => s + x.balance, 0);
     const investments = accounts.filter(x => x.account.type === 'investment').reduce((s, x) => s + x.balance, 0);
@@ -1793,7 +1810,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   const api = {
     CATEGORIES, CATEGORY_COLORS, NON_SPEND, ACCOUNT_TYPES, LIQUID_TYPES, DEFAULT_ENVELOPES, ENVELOPE_GROUPS, TYPE_LABELS, REVIEW_THRESHOLD,
     uid, round2, num, fmt, toISO, dateOnly, parseISO, monthKey, addDays, addMonths, daysInMonth, startOfDay, diffDays, monthStart, lastMonths, monthRange, partyKey, mean, median,
-    splitMessages, parseSms, categorize, needsReview, prepareImport, applyReversals, matchOwnAccount, fixSavingsProducts, savingsProduct,
+    splitMessages, parseSms, categorize, needsReview, prepareImport, applyReversals, matchOwnAccount, fixSavingsProducts, savingsProduct, relinkOwnAccount,
     active, isSpend, isIncome, isSaving, expenseItems, periodTotals, annotate, accountBalance, impliedInterest, growsAcc, lastReportedBalance, computeBalances, fulizaOutstanding, liabilityBalance, netWorth, netWorthHistory,
     occurrences, eventInstances, isEventPaid, nextPayday, lastPayday, payCycles, scheduledPayday, avgDailyDiscretionary, upcomingCommitments, safeToSpend, forecast, beforePaydayForecast,
     allocate, envelopeFor, envelopeStatus, periodBounds, budgetStatus, categoryHistory, suggestBudgets, goalStats,
@@ -2795,16 +2812,18 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     sheet('Transaction', body);
   }
 
-  function addTxSheet(kind) {
-    kind = kind || 'out';
+  function addTxSheet(kind, accId) {
+    kind = kind || 'out'; U._addAcc = accId !== undefined ? accId : U._addAcc;
+    const pre = U._addAcc && S.accounts.find(a => a.id === U._addAcc);
     const now = C.toISO(new Date());
     sheet('Add transaction', `<form data-form="addTx">
       <div class="seg" style="margin-bottom:12px">${[['out', 'Expense'], ['in', 'Income'], ['transfer', 'Transfer']].map(([k, l]) => `<button type="button" class="${k === kind ? 'on' : ''}" data-act="addTxKind" data-k="${k}">${l}</button>`).join('')}</div>
       <input type="hidden" name="kind" value="${kind}">
       <div class="frow"><label class="f"><span>Amount (KES)</span><input class="in" name="amount" type="number" step="0.01" min="0.01" required inputmode="decimal" autofocus></label>
       <label class="f"><span>Date & time</span><input class="in" name="date" type="datetime-local" value="${now}" required></label></div>
-      <div class="frow"><label class="f"><span>${kind === 'transfer' ? 'From account' : 'Account'}</span><select class="in" name="accountId">${accOptions(kind === 'out' ? (S.accounts.find(a => a.type === 'cash') || {}).id : '')}</select></label>
-      ${kind === 'transfer' ? `<label class="f"><span>To account</span><select class="in" name="toAccountId">${accOptions((S.accounts.find(a => a.type === 'savings') || {}).id)}</select></label>` : `<label class="f"><span>${kind === 'in' ? 'From (payer)' : 'Paid to'}</span><input class="in" name="party" placeholder="${kind === 'in' ? 'e.g. Employer Ltd' : 'e.g. Mama mboga'}"></label>`}</div>
+      ${pre && pre.type === 'held' && kind === 'out' ? `<div class="small muted" style="margin:-4px 0 10px">Something ${esc(pre.holder || 'they')} paid for with the money you sent — it counts as your expense.</div>` : ''}
+      <div class="frow"><label class="f"><span>${kind === 'transfer' ? 'From account' : kind === 'out' && pre && pre.type === 'held' ? 'Paid from' : 'Account'}</span><select class="in" name="accountId">${accOptions(pre && kind !== 'transfer' ? pre.id : kind === 'transfer' && pre ? (S.accounts.find(a => a.type === 'mpesa') || {}).id : kind === 'out' ? (S.accounts.find(a => a.type === 'cash') || {}).id : '')}</select></label>
+      ${kind === 'transfer' ? `<label class="f"><span>To account</span><select class="in" name="toAccountId">${accOptions(pre ? pre.id : (S.accounts.find(a => a.type === 'savings') || {}).id)}</select></label>` : `<label class="f"><span>${kind === 'in' ? 'From (payer)' : 'Paid to'}</span><input class="in" name="party" placeholder="${kind === 'in' ? 'e.g. Employer Ltd' : 'e.g. Mama mboga'}"></label>`}</div>
       ${kind !== 'transfer' ? `<div class="frow"><label class="f"><span>Category</span><select class="in" name="category" data-in="catSel">${kind === 'in' ? catOptions('Income') : catOptions('Food')}</select></label><label class="f"><span>Subcategory</span><select class="in" name="subcategory" id="subSel">${kind === 'in' ? subOptions('Income', 'Salary') : subOptions('Food', 'Groceries')}</select></label></div>` : ''}
       <div class="frow"><label class="f"><span>Fee (optional)</span><input class="in" name="fee" type="number" step="0.01" min="0" value="0"></label><label class="f"><span>Note</span><input class="in" name="note"></label></div>
       <button class="btn p" style="width:100%" type="submit">Save transaction</button></form>`);
@@ -3124,6 +3143,21 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   }
 
   // ================= ACCOUNTS =================
+  const ACC_COLORS = { mpesa: '#3F7D58', bank: '#1F3D2F', cash: '#C27B37', wallet: '#8C6A4F', held: '#B5677D', savings: '#6E9B7E', investment: '#C08A4E' };
+  function accRow(x) {
+    const a = x.account; const r = x.reported; const gap = r ? C.round2(x.calc - r.amount) : 0;
+    const spentMonth = a.type === 'held' ? S.transactions.filter(t => C.active(t) && t.accountId === a.id && t.direction === 'out' && t.date.slice(0, 7) === C.dateOnly(new Date()).slice(0, 7)).reduce((s2, t) => s2 + t.amount, 0) : 0;
+    const sub = [C.ACCOUNT_TYPES[a.type] + (a.bank && a.bank !== a.name ? ' · ' + esc(a.bank) : ''), a.holder ? 'with ' + esc(a.holder) : ''].filter(Boolean).join(' · ');
+    const chips = [a.salary ? '<span class="chip g">Salary account</span>' : '', r ? `<span class="chip">from M-PESA message ${dd(r.date, { day: 'numeric', month: 'short' })}</span>` : '', r && Math.abs(gap) >= 1 ? `<span class="chip o">transactions add up to ${fmt(x.calc)} · off by ${fmt(gap)}</span>` : r ? '<span class="chip g">transactions match</span>' : '', a.lastReconciled ? `<span class="chip">reconciled ${dd(a.lastReconciled, { day: 'numeric', month: 'short' })}</span>` : ''].filter(Boolean).join(' ');
+    const btns = [a.type === 'held' ? `<button class="btn sm p" data-act="accExpense" data-id="${a.id}">${ic.plus}Expense they paid</button><button class="btn sm" data-act="accMove" data-id="${a.id}">Send money</button>` : '',
+      a.salary ? `<button class="btn sm p" data-act="accSalary">${ic.plus}Record salary</button>` : '',
+      a.type === 'bank' || a.type === 'cash' || a.type === 'wallet' ? `<button class="btn sm" data-act="accExpense" data-id="${a.id}">${ic.plus}Transaction</button>` : '',
+      a.type === 'savings' || a.type === 'investment' ? '' : `<button class="btn sm" data-act="reconcile" data-id="${a.id}">${r && Math.abs(gap) >= 1 ? 'Audit' : 'Reconcile'}</button>`].filter(Boolean).join('');
+    return `<div class="item" style="flex-wrap:wrap;align-items:flex-start"><div class="av" style="background:${ACC_COLORS[a.type] || '#8C6A4F'}" data-act="editAcc" data-id="${a.id}">${esc(initials(a.name))}</div>
+      <div class="grow" data-act="editAcc" data-id="${a.id}" style="cursor:pointer"><div class="t">${esc(a.name)}</div><div class="d">${sub}</div>${chips ? `<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${chips}</div>` : ''}${a.type === 'held' && spentMonth ? `<div class="tiny muted" style="margin-top:4px">Spent this month: ${fmt(spentMonth)}</div>` : ''}</div>
+      <div class="a"><div class="num ${x.balance < 0 ? 'neg' : ''}" style="font-weight:700">${fmt(x.balance)}</div></div>
+      ${btns ? `<div style="flex-basis:100%;display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0 50px">${btns}</div>` : ''}</div>`;
+  }
   function vAccounts(X) {
     const { today, bal } = X;
     const nw = C.netWorth(S, bal);
@@ -3134,10 +3168,9 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       <div class="row"><div class="pill"><span>Assets</span><b class="num">${fmt(nw.assets)}</b></div><div class="pill"><span>Liabilities</span><b class="num">${fmt(nw.liabilities)}</b></div></div>
       <div class="chart sm" style="margin-top:10px;height:120px"><canvas id="chNw"></canvas></div></div>
       <div class="card"><h3>Accounts <small><a href="#" data-act="editAcc" data-id="">+ Add account</a></small></h3>
-        ${bal.accounts.map(x => { const r = x.reported; const diff = r ? C.round2(x.balance - r.amount) : null; return `<div class="item" data-act="editAcc" data-id="${x.account.id}"><div class="av" style="background:${{ mpesa: '#3F7D58', bank: '#1F3D2F', cash: '#C27B37', wallet: '#8C6A4F', savings: '#6E9B7E', investment: '#C08A4E' }[x.account.type]}">${esc(initials(x.account.name))}</div>
-          <div class="grow"><div class="t">${esc(x.account.name)}</div><div class="d">${C.ACCOUNT_TYPES[x.account.type]}${r ? ` · SMS says ${fmt(r.amount)} ${Math.abs(diff) < 1 ? '<span class="chip g">matches</span>' : `<span class="chip o">differs by ${fmt(diff)}</span>`}` : ''}${x.account.lastReconciled ? ` · reconciled ${dd(x.account.lastReconciled.date)}` : ''}</div></div>
-          <div class="a"><div class="num ${x.balance < 0 ? 'neg' : ''}">${fmt(x.balance)}</div><button class="btn sm" style="margin-top:4px" data-act="reconcile" data-id="${x.account.id}">Reconcile</button></div></div>`; }).join('')}
-        <div class="tiny muted" style="margin-top:6px">Balances are calculated from opening balance + every recorded transaction. M-PESA SMS balances are shown for comparison only.</div></div>
+        ${bal.accounts.map(x => accRow(x)).join('')}
+        <button class="btn" style="width:100%;margin-top:10px" data-act="editAcc" data-id="">${ic.plus}Add account — bank, cash, someone else's wallet…</button>
+        <div class="tiny muted" style="margin-top:8px">M-PESA shows the balance from your latest M-PESA message. If ZAYO's own calculation from your transactions doesn't match, it's flagged so you can check for missing or wrong transactions. Other accounts: opening balance plus every recorded transaction.</div></div>
       <div class="grid g2"><div class="card"><h3>Assets <small><a href="#" data-act="editAsset" data-id="">+ Add</a></small></h3>
         ${bal.accounts.filter(x => x.balance > 0).map(x => `<div class="row between small" style="padding:5px 0"><span>${esc(x.account.name)}</span><span class="num">${fmt(x.balance)}</span></div>`).join('')}
         ${S.assets.map(a => `<div class="row between small" style="padding:5px 0;cursor:pointer" data-act="editAsset" data-id="${a.id}"><span>${esc(a.name)} <span class="chip">${esc(a.type)}</span></span><span class="num">${fmt(a.value)}</span></div>`).join('')}
@@ -3150,20 +3183,40 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       <div class="card"><h3>Income sources <small>${today.getFullYear()} · ${fmt(yr.income)}</small></h3>${Object.entries(incomeBySub).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div style="margin-bottom:8px"><div class="row between small"><span>${esc(k)}</span><span class="num">${fmt(v)}</span></div>${barHtml(v / (yr.income || 1))}</div>`).join('') || '<div class="empty small">No income recorded this year.</div>'}</div>`;
   }
   function aAccounts() { const h = U._nwh; chart('chNw', { type: 'line', data: { labels: h.map(x => dd(x.month + '-01', { month: 'short' })), datasets: [{ data: h.map(x => x.value), borderColor: '#E9D7BD', backgroundColor: 'rgba(233,215,189,.12)', fill: true, tension: .3, pointRadius: 2 }] }, options: { scales: { y: { display: false }, x: { ticks: { color: '#C9D6CB' }, grid: { display: false } } } } }); }
-  function accSheet(a) {
-    const e = a || { name: '', type: 'bank', opening: 0, openingDate: '', aliases: [] };
-    sheet(a ? 'Edit account' : 'Add account', `<form data-form="saveAcc" data-id="${a ? a.id : ''}">
-      <label class="f"><span>Account name</span><input class="in" name="name" required value="${esc(e.name)}" placeholder="e.g. KCB current account"></label>
-      <div class="frow"><label class="f"><span>Type</span><select class="in" name="type">${Object.entries(C.ACCOUNT_TYPES).map(([k, l]) => `<option value="${k}" ${e.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label class="f"><span>Opening balance</span><input class="in" name="opening" type="number" step="any" value="${esc(e.opening)}"></label></div>
-      <label class="f"><span>Opening balance date (transactions before this are ignored for the balance)</span><input class="in" name="openingDate" type="date" value="${esc(e.openingDate || '')}"></label>
-      <label class="f"><span>Names in M-PESA SMS (comma separated)</span><input class="in" name="aliases" value="${esc((e.aliases || []).join(', '))}" placeholder="e.g. EQUITY BULK ACCOUNT, M-SHWARI"></label>
-      <div class="tiny muted" style="margin:-4px 0 10px">When an SMS shows money moving to or from one of these names, ZAYO records a transfer between your own accounts instead of income or spending.</div>
+  const KE_BANKS = ['Equity Bank', 'KCB Bank', 'Co-operative Bank', 'NCBA Bank', 'Absa Bank', 'Stanbic Bank', 'Standard Chartered', 'I&M Bank', 'Family Bank', 'DTB (Diamond Trust)', 'Prime Bank', 'Bank of Africa', 'Sidian Bank', 'Kingdom Bank', 'Postbank', 'Other'];
+  // Words that appear in M-PESA messages when money moves to / from these banks (you can edit them)
+  const BANK_SMS = { 'Equity Bank': 'EQUITY', 'KCB Bank': 'KCB', 'Co-operative Bank': 'CO-OPERATIVE BANK, COOP BANK', 'NCBA Bank': 'NCBA', 'Absa Bank': 'ABSA', 'Stanbic Bank': 'STANBIC', 'Standard Chartered': 'STANDARD CHARTERED', 'I&M Bank': 'I&M', 'Family Bank': 'FAMILY BANK', 'DTB (Diamond Trust)': 'DIAMOND TRUST, DTB', 'Prime Bank': 'PRIME BANK', 'Bank of Africa': 'BANK OF AFRICA', 'Sidian Bank': 'SIDIAN', 'Kingdom Bank': 'KINGDOM BANK', 'Postbank': 'POSTBANK' };
+  const ACC_KINDS = [
+    ['bank', '🏦', 'Bank account', 'Current or savings account at a bank'],
+    ['held', '👩', 'Money with someone else', 'e.g. household money you send your wife'],
+    ['cash', '💵', 'Cash', 'Money in your wallet or at home'],
+    ['wallet', '📱', 'Mobile wallet', 'Airtel Money, T-Kash, PayPal…'],
+    ['savings', '🐷', 'Savings account', 'M-Shwari, SACCO, fixed deposit'],
+    ['investment', '📈', 'Investment account', 'Money market fund, shares, T-bills']];
+  function accSheet(a, presetType) {
+    if (!a && !presetType) {
+      return sheet('Add account', `<div class="small muted" style="margin-bottom:10px">What kind of account?</div><div class="list">${ACC_KINDS.map(([k, i, t, d]) => `<div class="item" data-act="accType" data-k="${k}"><span style="font-size:22px;width:36px;flex:none">${i}</span><div class="grow"><div class="t">${t}</div><div class="d">${d}</div></div>${'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 6l6 6-6 6"/></svg>'}</div>`).join('')}</div>`);
+    }
+    const type = a ? a.type : presetType;
+    const e = a || { name: '', type, opening: 0, openingDate: C.dateOnly(new Date()), aliases: [] };
+    const isBank = type === 'bank', isHeld = type === 'held';
+    sheet(a ? 'Edit ' + e.name : 'Add ' + (C.ACCOUNT_TYPES[type] || 'account').toLowerCase(), `<form data-form="saveAcc" data-id="${a ? a.id : ''}">
+      <input type="hidden" name="type" value="${type}">
+      ${isBank ? `<label class="f"><span>Bank</span><select class="in" name="bank" data-in="bankPick">${KE_BANKS.map(k => `<option ${e.bank === k ? 'selected' : ''}>${k}</option>`).join('')}</select></label>` : ''}
+      ${isHeld ? `<div class="frow"><label class="f"><span>Who holds the money?</span><input class="in" name="holder" required value="${esc(e.holder || '')}" placeholder="e.g. Jane (wife)" data-in="holderName"></label><label class="f"><span>Their M-PESA number</span><input class="in" name="phone" inputmode="tel" value="${esc(e.phone || '')}" placeholder="07XX XXX XXX"></label></div>` : ''}
+      <label class="f"><span>Account name</span><input class="in" name="name" required value="${esc(e.name)}" placeholder="${isBank ? 'e.g. Equity salary account' : isHeld ? 'e.g. Household money (Jane)' : 'e.g. Cash at home'}"></label>
+      ${a && a.type !== 'mpesa' ? `<label class="f"><span>Type</span><select class="in" name="type2">${Object.entries(C.ACCOUNT_TYPES).filter(([k]) => k !== 'mpesa').map(([k, l]) => `<option value="${k}" ${e.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
+      <div class="frow"><label class="f"><span>${isHeld ? 'Money they have now (KES)' : 'Balance (KES)'}</span><input class="in" name="opening" type="number" step="any" value="${esc(e.opening)}"></label>
+      <label class="f"><span>As of date</span><input class="in" name="openingDate" type="date" value="${esc(e.openingDate || '')}"></label></div>
+      ${isBank ? `<label class="check"><input type="checkbox" name="salary" ${e.salary ? 'checked' : ''}> This is my salary account</label><div class="tiny muted" style="margin:-4px 0 10px">Your salary is recorded as income here; moving it to M-PESA later is a transfer, not more income.</div>` : ''}
+      <label class="f"><span>${isHeld ? 'Their name as it appears in M-PESA messages' : 'Names in M-PESA messages (comma separated)'}</span><input class="in" name="aliases" value="${esc((e.aliases || []).join(', '))}" placeholder="${isBank ? 'filled in from the bank' : isHeld ? 'e.g. JANE WANJIKU' : 'e.g. M-SHWARI'}"></label>
+      <div class="tiny muted" style="margin:-4px 0 10px">${isHeld ? 'Money you send to this name becomes a transfer into this account, and the shopping and bills they pay come out of it as your expenses.' : 'When a message shows money moving to or from one of these names, ZAYO records a transfer between your own accounts instead of income or spending.'}</div>
+      ${!a && (isBank || isHeld) ? `<label class="f"><span>Also update earlier M-PESA payments ${isHeld ? 'to them' : 'to / from this bank'} from</span><input class="in" name="relinkFrom" type="date" value="${isHeld ? C.dateOnly(new Date()) : ''}"><span class="tiny muted">${isHeld ? 'Leave as today to count only new payments. Pick an earlier date if past payments to them were also household money.' : 'Leave empty to update all of them.'}</span></label>` : ''}
       <div class="btns"><button class="btn p" type="submit">Save</button>${a && a.type !== 'mpesa' ? `<button class="btn d" type="button" data-act="archiveAcc" data-id="${a.id}">Archive</button>` : ''}</div></form>`);
   }
   function reconcileSheet(a) {
     const balNow = C.accountBalance(S, a); const rep = a.type === 'mpesa' ? C.lastReportedBalance(S, a) : null;
-    sheet('Reconcile ' + a.name, `<table class="t"><tbody><tr><td class="muted">Balance from recorded transactions</td><td class="num">${fmt(balNow)}</td></tr>${rep ? `<tr><td class="muted">Last M-PESA SMS balance (${dd(rep.date)} ${tm(rep.date)})</td><td class="num">${fmt(rep.amount)}</td></tr>` : ''}</tbody></table>
+    sheet('Reconcile ' + a.name, `${rep && Math.abs(C.round2(balNow - rep.amount)) >= 1 ? alertBox('o', 'Your transactions add up to a different balance than your latest M-PESA message. Usually a message is missing (e.g. it was deleted before import), something is a duplicate, or an opening balance is wrong. You can check transactions later — ZAYO uses the M-PESA message balance meanwhile.') : ''}<table class="t"><tbody><tr><td class="muted">Balance from recorded transactions</td><td class="num">${fmt(balNow)}</td></tr>${rep ? `<tr><td class="muted">Last M-PESA SMS balance (${dd(rep.date)} ${tm(rep.date)})</td><td class="num">${fmt(rep.amount)}</td></tr>` : ''}</tbody></table>
       <form data-form="reconcile" data-id="${a.id}" style="margin-top:12px"><label class="f"><span>Actual balance right now (check your app, statement or wallet)</span><input class="in" name="actual" type="number" step="any" required value="${rep ? rep.amount : ''}" data-in="recon" data-b="${balNow}"></label>
       <div id="reconOut" class="small" style="margin-bottom:10px"></div>
       <button class="btn p" type="submit">Confirm & record any difference</button></form>
@@ -3279,17 +3332,17 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       <div class="list" style="margin:8px 0 4px">${l.map(r => `<div class="item" style="cursor:default"><div class="grow"><div class="t">${fmt(r.amount)}</div><div class="d">${dlong(r.date)}${r.manual ? ' · <span class="chip">entered by you</span>' : ' · from ' + r.txs + ' transaction' + (r.txs === 1 ? '' : 's')}</div></div>${r.manual ? `<button class="btn sm ghost" type="button" data-act="salDel" data-d="${r.date}">Remove</button>` : ''}</div>`).join('') || '<div class="empty small">No salary found yet. Record it here, or set a transaction’s category to Income › Salary.</div>'}</div>
       <div class="tiny muted">Your pay cycle starts on the day your salary actually arrives.</div><div class="sep"></div></div>`;
   }
-  function salSheet() {
-    const today = C.dateOnly(new Date()); const st = S.settings;
+  function salSheet(how) {
+    const today = C.dateOnly(new Date()); const st = S.settings; how = how || 'tx'; const salAcc = S.accounts.find(a => a.salary && !a.archived);
     const near = S.transactions.filter(t => C.active(t) && t.direction === 'in' && t.date.slice(0, 10) >= C.dateOnly(C.addDays(new Date(), -45))).sort((a, b) => b.amount - a.amount).slice(0, 25);
     sheet('Record actual salary', `<form data-form="salSave">
       <div class="frow"><label class="f"><span>Date it arrived</span><input class="in" name="date" type="date" required value="${today}"></label><label class="f"><span>Net amount (KES)</span><input class="in" name="amount" type="number" min="1" step="any" required value="${st.expectedSalary || ''}"></label></div>
       <label class="f"><span>Where is it in ZAYO?</span><select class="in" name="how" data-in="salHow">
-        <option value="tx">It’s already a transaction — mark it as salary</option>
-        <option value="add">It went to an account ZAYO doesn’t see — add it</option>
+        <option value="tx" ${how === 'tx' ? 'selected' : ''}>It’s already a transaction — mark it as salary</option>
+        <option value="add" ${how === 'add' ? 'selected' : ''}>It went to ${salAcc ? esc(salAcc.name) : 'an account ZAYO doesn’t see'} — add it</option>
         <option value="date">Just set my pay date (don’t add money)</option></select></label>
-      <label class="f" data-sal="tx"><span>Which transaction?</span><select class="in" name="txId"><option value="">Choose…</option>${near.map(t => `<option value="${t.id}">${fmt(t.amount)} · ${esc(t.party || C.TYPE_LABELS[t.type] || '')} · ${dlong(t.date)}${t.subcategory === 'Salary' ? ' (salary)' : ''}</option>`).join('')}</select></label>
-      <label class="f" data-sal="add" style="display:none"><span>Account</span><select class="in" name="accountId">${S.accounts.filter(a => !a.archived).map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
+      <label class="f" data-sal="tx" ${how === 'tx' ? '' : 'style="display:none"'}><span>Which transaction?</span><select class="in" name="txId"><option value="">Choose…</option>${near.map(t => `<option value="${t.id}">${fmt(t.amount)} · ${esc(t.party || C.TYPE_LABELS[t.type] || '')} · ${dlong(t.date)}${t.subcategory === 'Salary' ? ' (salary)' : ''}</option>`).join('')}</select></label>
+      <label class="f" data-sal="add" ${how === 'add' ? '' : 'style="display:none"'}><span>Account</span><select class="in" name="accountId">${S.accounts.filter(a => !a.archived).map(a => `<option value="${a.id}" ${salAcc && salAcc.id === a.id ? 'selected' : ''}>${esc(a.name)}${a.salary ? ' (salary account)' : ''}</option>`).join('')}</select></label>
       <label class="check"><input type="checkbox" name="setExpected" ${st.expectedSalary ? '' : 'checked'}> Use this as my expected monthly salary</label>
       <button class="btn p" type="submit" style="margin-top:10px">Save</button></form>`);
   }
@@ -3413,7 +3466,12 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     moreTx: () => { U.tx.limit += 200; refreshTxList(); },
     clearIds: () => { U.tx.ids = null; render(); },
     openTx: (el) => openTx(el.dataset.id),
-    addTx: () => addTxSheet('out'),
+    addTx: () => addTxSheet('out', null),
+    accType: (el) => accSheet(null, el.dataset.k),
+    accExpense: (el) => addTxSheet('out', el.dataset.id),
+    accIncome: (el) => addTxSheet('in', el.dataset.id),
+    accMove: (el) => addTxSheet('transfer', el.dataset.id),
+    accSalary: () => salSheet('add'),
     addTxKind: (el) => addTxSheet(el.dataset.k || 'out'),
     importSms: () => importSmsSheet(),
     exampleSms: () => { document.getElementById('smsIn').value = EXAMPLE_SMS(); previewSms(); },
@@ -3632,8 +3690,20 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     },
     saveAcc: (fd, form) => {
       const id = form.dataset.id; const a = id ? acc(id) : { id: 'acc_' + C.uid() };
-      Object.assign(a, { name: fd.get('name'), type: fd.get('type'), opening: +fd.get('opening') || 0, openingDate: fd.get('openingDate') || '', aliases: fd.get('aliases').split(',').map(s => s.trim()).filter(Boolean) });
-      if (!id) S.accounts.push(a); audit(id ? 'Account edited' : 'Account added', a.name); persist([]); closeSheet(); render();
+      const type = fd.get('type2') || fd.get('type');
+      Object.assign(a, { name: fd.get('name').trim(), type, opening: +fd.get('opening') || 0, openingDate: fd.get('openingDate') || '', aliases: fd.get('aliases').split(',').map(s => s.trim()).filter(Boolean) });
+      if (fd.has('bank')) a.bank = fd.get('bank');
+      if (fd.has('holder')) { a.holder = fd.get('holder').trim(); a.phone = (fd.get('phone') || '').replace(/\s/g, ''); if (a.phone && !a.aliases.includes(a.phone)) a.aliases.push(a.phone); }
+      if (type === 'bank') { const sal = fd.get('salary') === 'on'; if (sal) S.accounts.forEach(o => { if (o !== a) delete o.salary; }); if (sal) a.salary = true; else delete a.salary; }
+      const rf = fd.get('relinkFrom') || '';
+      if (!id && rf && (!a.openingDate || rf < a.openingDate) && !a.opening) a.openingDate = rf; // count the money already sent since then
+      if (!id) S.accounts.push(a);
+      let changed = [];
+      if (!id && (type === 'bank' || type === 'held')) changed = C.relinkOwnAccount(S, a, fd.get('relinkFrom') || '');
+      audit(id ? 'Account edited' : 'Account added', a.name + (changed.length ? ' · ' + changed.length + ' earlier payments now transfers' : ''));
+      persist(changed); closeSheet(); render();
+      if (changed.length) toast(changed.length + ' earlier M-PESA payment' + (changed.length > 1 ? 's are' : ' is') + ' now a transfer to ' + a.name);
+      else if (!id) toast(a.name + ' added');
     },
     reconcile: (fd, form) => {
       const a = acc(form.dataset.id); const actual = +fd.get('actual'); const b = C.accountBalance(S, a); const diff = C.round2(actual - b);
@@ -3655,6 +3725,8 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     txq: (el) => { U.tx.q = el.value; U.tx.limit = 120; refreshTxList(); },
     txcat: (el) => { U.tx.cat = el.value; refreshTxList(); }, txacc: (el) => { U.tx.acc = el.value; refreshTxList(); }, txmonth: (el) => { U.tx.month = el.value; refreshTxList(); },
     catSel: (el) => { const s = document.getElementById('subSel'); if (s) s.innerHTML = subOptions(el.value); },
+    bankPick: (el) => { const f = el.form; const v = el.value; if (f.name && (!f.name.value || KE_BANKS.some(k => f.name.value === k))) f.name.value = v === 'Other' ? '' : v; if (f.aliases && (!f.aliases.value || Object.values(BANK_SMS).includes(f.aliases.value))) f.aliases.value = BANK_SMS[v] || ''; },
+    holderName: (el) => { const f = el.form; if (f.name && (!f.name.value || /^Household money/.test(f.name.value))) f.name.value = el.value ? 'Household money (' + el.value.split(' ')[0] + ')' : ''; if (f.aliases && !f.aliases.dataset.touched) f.aliases.value = el.value.replace(/\(.*?\)/g, '').trim().toUpperCase(); },
     salHow: (el) => { document.querySelectorAll('#scrim [data-sal]').forEach(x => { x.style.display = x.dataset.sal === el.value ? '' : 'none'; }); },
     relSel: (el) => { const [c, sb] = REL_DEFAULT_CAT[el.value] || ['Other', 'Uncategorised']; const f = el.form; f.category.value = c; f.subcategory.innerHTML = subOptions(c, sb); },
     tplName: (el) => { U.tplDraft.name = el.value; },
