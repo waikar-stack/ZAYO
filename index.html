@@ -464,7 +464,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   const TYPE_LABELS = {
     received: 'Money received', sent: 'Money sent', paybill: 'PayBill', buygoods: 'Buy Goods', airtime: 'Airtime',
     withdraw: 'Withdrawal', deposit: 'Deposit', fuliza: 'Fuliza draw', fuliza_repay: 'Fuliza repayment', reversal: 'Reversal',
-    mshwari_in: 'To M-Shwari', mshwari_out: 'From M-Shwari', manual: 'Manual', transfer: 'Transfer', adjustment: 'Adjustment', import: 'Imported'
+    mshwari_in: 'To M-Shwari', mshwari_out: 'From M-Shwari', manual: 'Manual', auto: 'Auto deduction', transfer: 'Transfer', adjustment: 'Adjustment', import: 'Imported'
   };
 
   // ---------- Categorisation engine ----------
@@ -1107,16 +1107,19 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     const from = dateOnly(addDays(today, -(days || 30)));
     const byCat = {};
     state.transactions.filter(t => isSpend(t)).forEach(t => (byCat[t.category] = byCat[t.category] || []).push(t.amount));
-    const seen = {};
+    const seen = {}, hist = {}, stats = {};
     const out = [];
     state.transactions.filter(t => isSpend(t)).sort((a, b) => a.date < b.date ? -1 : 1).forEach(t => {
       const k = partyKey(t.party);
       const first = !seen[k]; seen[k] = true;
+      const prev = hist[k] || (hist[k] = []);
+      prev.push(t);
       if (t.date < from) return;
       const arr = byCat[t.category] || [];
-      const md = median(arr); const s = sd(arr);
+      const st = stats[t.category] || (stats[t.category] = { md: median(arr), s: sd(arr) });
+      const md = st.md; const s = st.s;
       const reasons = [];
-      const partyHist = state.transactions.filter(x => x !== t && isSpend(x) && partyKey(x.party) === k && x.date < t.date).map(x => x.amount);
+      const partyHist = prev.filter(x => x !== t && x.date < t.date).map(x => x.amount);
       const usualForParty = partyHist.length >= 2 && t.amount <= median(partyHist) * 1.5;
       if (!usualForParty && arr.length >= 6 && t.amount > md * 3 && t.amount > md + 2.5 * s && t.amount >= 1000) reasons.push('about ' + (t.amount / md).toFixed(1) + '× your usual ' + t.category.toLowerCase() + ' payment');
       if (first && t.amount >= 10000) reasons.push('first payment to this recipient');
@@ -3153,10 +3156,40 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
       a.salary ? `<button class="btn sm p" data-act="accSalary">${ic.plus}Record salary</button>` : '',
       a.type === 'bank' || a.type === 'cash' || a.type === 'wallet' ? `<button class="btn sm" data-act="accExpense" data-id="${a.id}">${ic.plus}Transaction</button>` : '',
       a.type === 'savings' || a.type === 'investment' ? '' : `<button class="btn sm" data-act="reconcile" data-id="${a.id}">${r && Math.abs(gap) >= 1 ? 'Audit' : 'Reconcile'}</button>`].filter(Boolean).join('');
-    return `<div class="item" style="flex-wrap:wrap;align-items:flex-start"><div class="av" style="background:${ACC_COLORS[a.type] || '#8C6A4F'}" data-act="editAcc" data-id="${a.id}">${esc(initials(a.name))}</div>
-      <div class="grow" data-act="editAcc" data-id="${a.id}" style="cursor:pointer"><div class="t">${esc(a.name)}</div><div class="d">${sub}</div>${chips ? `<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${chips}</div>` : ''}${a.type === 'held' && spentMonth ? `<div class="tiny muted" style="margin-top:4px">Spent this month: ${fmt(spentMonth)}</div>` : ''}</div>
-      <div class="a"><div class="num ${x.balance < 0 ? 'neg' : ''}" style="font-weight:700">${fmt(x.balance)}</div></div>
+    return `<div class="item" style="flex-wrap:wrap;align-items:flex-start"><div class="av" style="background:${ACC_COLORS[a.type] || '#8C6A4F'}" data-act="accOpen" data-id="${a.id}">${esc(initials(a.name))}</div>
+      <div class="grow" data-act="accOpen" data-id="${a.id}" style="cursor:pointer"><div class="t">${esc(a.name)}</div><div class="d">${sub}</div>${chips ? `<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${chips}</div>` : ''}${a.type === 'held' && spentMonth ? `<div class="tiny muted" style="margin-top:4px">Spent this month: ${fmt(spentMonth)}</div>` : ''}</div>
+      <div class="a" data-act="accOpen" data-id="${a.id}" style="cursor:pointer"><div class="num ${x.balance < 0 ? 'neg' : ''}" style="font-weight:700">${fmt(x.balance)}</div><div class="tiny muted">Details ›</div></div>
       ${btns ? `<div style="flex-basis:100%;display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0 50px">${btns}</div>` : ''}</div>`;
+  }
+  /** Tapping an account opens its details: balance, trend, money in/out, linked loans, recent transactions, actions. */
+  function accDetail(id) {
+    const a = S.accounts.find(x => x.id === id); if (!a) return;
+    const bal = C.computeBalances(S).accounts.find(x => x.account.id === id) || { balance: C.accountBalance(S, a), calc: C.accountBalance(S, a) };
+    const today = new Date(); const mk = C.dateOnly(today).slice(0, 7);
+    const mine = S.transactions.filter(t => C.active(t) && (t.accountId === id || t.toAccountId === id)).sort((x, y) => x.date < y.date ? 1 : -1);
+    const inOut = (pref) => { let i = 0, o = 0; mine.forEach(t => { if (!t.date.startsWith(pref)) return; const inn = t.toAccountId === id && t.direction === 'transfer' || (t.accountId === id && t.direction === 'in'); if (inn) i += t.amount; else if (t.accountId === id) o += t.amount + (t.fee || 0); }); return { i: C.round2(i), o: C.round2(o) }; };
+    const m = inOut(mk);
+    // month-end balances for the last 6 months (from recorded transactions)
+    const hist = []; for (let k = 5; k >= 0; k--) { const st = new Date(today.getFullYear(), today.getMonth() - k, 1); hist.push({ label: st.toLocaleDateString('en-GB', { month: 'short' }), v: k === 0 ? bal.calc : C.accountBalance(S, a, C.dateOnly(new Date(today.getFullYear(), today.getMonth() - k + 1, 1))) }); }
+    const max = Math.max(1, ...hist.map(h => Math.abs(h.v)));
+    const r = bal.reported; const gap = r ? C.round2(bal.calc - r.amount) : 0;
+    const lns = (S.loans || []).filter(l => !l.deleted && l.accountId === id);
+    const spendCats = {}; if (a.type === 'held') mine.filter(t => t.accountId === id && t.direction === 'out' && t.date.startsWith(mk)).forEach(t => spendCats[t.category] = (spendCats[t.category] || 0) + t.amount);
+    const owe = window.FinLoans && window.FinLoans.statusOf;
+    sheet(a.name, `<div class="small muted" style="margin:-6px 0 10px">${C.ACCOUNT_TYPES[a.type]}${a.bank && a.bank !== a.name ? ' · ' + esc(a.bank) : ''}${a.holder ? ' · with ' + esc(a.holder) : ''}${a.salary ? ' · <span class="chip g">Salary account</span>' : ''}</div>
+      <div class="grid g2" style="gap:10px;margin-bottom:12px">
+        <div class="card" style="margin:0;box-shadow:none"><div class="tiny muted">Balance</div><div class="num ${bal.balance < 0 ? 'neg' : ''}" style="font-size:22px;font-weight:700">${fmt(bal.balance)}</div><div class="tiny muted">${r ? 'from M-PESA message ' + dd(r.date, { day: 'numeric', month: 'short' }) : a.lastReconciled ? 'reconciled ' + dd(a.lastReconciled, { day: 'numeric', month: 'short' }) : 'from your transactions'}</div></div>
+        <div class="card" style="margin:0;box-shadow:none"><div class="tiny muted">This month</div><div class="small" style="margin-top:4px"><span class="pos">+${fmt(m.i)}</span> in<br><span class="neg">−${fmt(m.o)}</span> out</div></div></div>
+      ${r && Math.abs(gap) >= 1 ? alertBox('o', `Your transactions add up to <b>${fmt(bal.calc)}</b>, but the latest M-PESA message says <b>${fmt(r.amount)}</b> (off by ${fmt(gap)}). Usually a message is missing or a transaction is duplicated. <a href="#" data-act="reconcile" data-id="${id}">Audit</a>`) : ''}
+      <div class="small" style="font-weight:600;margin:4px 0 6px">Month-end balance</div>
+      <div style="display:flex;gap:6px;align-items:flex-end;height:80px;margin-bottom:4px">${hist.map(h => `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%"><div style="width:100%;border-radius:6px 6px 2px 2px;background:${h.v < 0 ? '#C9776B' : '#7FA88C'};height:${Math.max(3, Math.abs(h.v) / max * 70)}px" title="${fmt(h.v)}"></div></div>`).join('')}</div>
+      <div style="display:flex;gap:6px;margin-bottom:12px">${hist.map(h => `<div class="tiny muted" style="flex:1;text-align:center">${h.label}</div>`).join('')}</div>
+      ${lns.length ? `<div class="small" style="font-weight:600;margin:4px 0 6px">Loans on this account</div><div class="list" style="margin-bottom:12px">${lns.map(l => { const st = C.loanStatus(S, l, today); return `<div class="item" data-act="lnOpen" data-id="${l.id}"><div class="grow"><div class="t">${esc(l.name)}</div><div class="d">${fmt(st.outstanding)} left${st.next ? ' · next ' + fmt(st.next.remaining) + ' on ' + dd(st.next.date, { day: 'numeric', month: 'short' }) : ''}${l.autoPay ? ' · <span class="chip">deducted automatically</span>' : ''}</div></div></div>`; }).join('')}</div>` : (a.type === 'bank' ? `<div class="small muted" style="margin-bottom:12px">Have a loan with this bank? <a href="#" data-act="accLoan" data-id="${id}">Add it and link it here</a> — instalments deducted from this account are then recorded automatically.</div>` : '')}
+      ${a.type === 'held' && Object.keys(spendCats).length ? `<div class="small" style="font-weight:600;margin:4px 0 6px">Spent this month</div>${Object.entries(spendCats).sort((x, y) => y[1] - x[1]).map(([c, v]) => `<div class="row between small" style="padding:4px 0"><span>${esc(c)}</span><span class="num">${fmt(v)}</span></div>`).join('')}<div class="sep"></div>` : ''}
+      <div class="row between" style="margin:4px 0 6px"><b class="small">Recent transactions</b><a href="#" class="small" data-act="accAllTx" data-id="${id}">See all ${mine.length}</a></div>
+      <div class="list" style="margin-bottom:12px">${mine.slice(0, 12).map(t => txRow(t)).join('') || '<div class="empty small">No transactions yet.</div>'}</div>
+      <div class="btns">${a.type === 'held' ? `<button class="btn p" data-act="accExpense" data-id="${id}">${ic.plus}Expense they paid</button>` : `<button class="btn p" data-act="accExpense" data-id="${id}">${ic.plus}Add transaction</button>`}<button class="btn" data-act="accMove" data-id="${id}">Transfer</button>${a.salary ? `<button class="btn" data-act="accSalary">Record salary</button>` : ''}<button class="btn" data-act="reconcile" data-id="${id}">Reconcile</button><button class="btn" data-act="accEdit" data-id="${id}">Edit</button><button class="btn ghost" data-act="accCsv" data-id="${id}">${ic.down}Statement</button></div>
+      ${(a.aliases || []).length ? `<div class="tiny muted" style="margin-top:10px">Matched in M-PESA messages as: ${a.aliases.map(esc).join(', ')}</div>` : ''}`);
   }
   function vAccounts(X) {
     const { today, bal } = X;
@@ -3468,6 +3501,11 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     openTx: (el) => openTx(el.dataset.id),
     addTx: () => addTxSheet('out', null),
     accType: (el) => accSheet(null, el.dataset.k),
+    accOpen: (el) => accDetail(el.dataset.id),
+    accEdit: (el) => accSheet(S.accounts.find(a => a.id === el.dataset.id)),
+    accAllTx: (el) => { closeSheet(); U.tx = Object.assign(U.tx, { ids: null, idsLabel: '', seg: 'all', cat: '', acc: el.dataset.id, month: '', q: '' }); go('transactions'); },
+    accLoan: (el) => { const a = S.accounts.find(x => x.id === el.dataset.id); if (window.FinLoans) window.FinLoans.newFromTx('taken', { name: a.bank || a.name, type: 'Bank loan', accountId: a.id, autoPay: true, frequency: 'monthly', count: 12, interest: 'reducing' }); },
+    accCsv: (el) => { const a = S.accounts.find(x => x.id === el.dataset.id); const ids = new Set(S.transactions.filter(t => C.active(t) && (t.accountId === a.id || t.toAccountId === a.id)).map(t => t.id)); const rows = C.txExportRows(Object.assign({}, S, { transactions: S.transactions.filter(t => ids.has(t.id)) })); download('zayo-' + a.name.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase() + '-' + stamp() + '.csv', C.toCSV(rows), 'text/csv'); toast('Statement downloaded'); },
     accExpense: (el) => addTxSheet('out', el.dataset.id),
     accIncome: (el) => addTxSheet('in', el.dataset.id),
     accMove: (el) => addTxSheet('transfer', el.dataset.id),
@@ -3778,6 +3816,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
         if (fixed.length) { audit('Ziidi / Mali money treated as transfers', fixed.length + ' transactions'); setTimeout(() => { persist(fixed); toast(fixed.length + ' Ziidi / Mali transactions are now transfers, not income or spending'); }, 1500); }
         if (store.mode === 'firebase') { store.onProgress = (p) => { syncInfo = p; setSync('saved'); showSyncBanner(); }; store._state = S; if (store.pendingCount()) store.sync(); }
         render(); remind();
+        if (window.FinLoans && window.FinLoans.autoDebits) setTimeout(() => { const made = window.FinLoans.autoDebits(); if (made.length) { persist(made); render(); toast(made.length + ' bank loan instalment' + (made.length > 1 ? 's' : '') + ' recorded automatically'); } }, 1200);
         if (window.FinNative) window.FinNative.afterBoot();
       } catch (e) { console.error(e); vLogin('Could not load your data: ' + e.message); }
     }, (err) => { app.innerHTML = `<div class="login"><div class="box"><h1>Can't reach Firebase</h1><p>${esc(err.message || err)}</p><p class="small">Check firebase-config.js and your internet connection.</p></div></div>`; });
@@ -4677,6 +4716,23 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   }
 
   // ---------------- Forms ----------------
+  const accName = (id) => { const a = getS().accounts.find(x => x.id === id); return a ? a.name : 'the account'; };
+  /** Bank loans repaid by automatic deduction: record each instalment from the linked account once it falls due. */
+  function autoDebits() {
+    const S = getS(); if (!S) return []; const today = td(); const made = [];
+    loans().forEach(l => {
+      if (l.deleted || l.status === 'closed' || l.direction !== 'taken' || !l.autoPay || !l.accountId) return;
+      const acc = S.accounts.find(a => a.id === l.accountId && !a.archived); if (!acc) return;
+      l.autoDone = l.autoDone || [];
+      C.loanSchedule(l).rows.forEach(r => {
+        const d = String(r.date).slice(0, 10); if (d > today || l.autoDone.includes(r.n)) return;
+        const t = { id: uid(), type: 'auto', source: 'auto', direction: 'out', amount: r.amount, fee: 0, date: d + 'T08:00', accountId: acc.id, party: who(l), note: 'Loan instalment ' + r.n + ' — automatic deduction', category: 'Financial', subcategory: 'Loan repayment', verified: true, confidence: 1, method: 'auto loan', loanId: l.id, createdAt: new Date().toISOString() };
+        S.transactions.push(t); l.payments = l.payments || []; l.payments.push({ id: uid(), txId: t.id, note: 'Automatic deduction' }); l.autoDone.push(r.n); made.push(t.id);
+      });
+    });
+    if (made.length) audit('Loan instalments recorded', made.length + ' automatic deduction' + (made.length > 1 ? 's' : ''));
+    return made;
+  }
   function loanForm(l, dir, pre) {
     const S = getS(); const e = l || Object.assign({ direction: dir, name: '', type: dir === 'taken' ? 'Mobile / digital loan' : 'Friend or family', principal: '', interest: dir === 'taken' ? 'flatLoan' : 'none', rate: '', totalRepay: '', fees: '', frequency: 'once', count: 1, startDate: td(), firstDue: C.dateOnly(C.addDays(new Date(), 30)), matchKeyword: '', personId: '', note: '' }, pre || {});
     const tk = e.direction === 'taken';
@@ -4699,6 +4755,10 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
       <div id="lnPreview" class="small" style="margin:-2px 0 12px"></div>
       <label class="f"><span>Names in M-PESA / bank SMS (comma separated, optional)</span><input class="in" name="matchKeyword" value="${esc(e.matchKeyword || '')}" placeholder="${tk ? 'e.g. TALA, KCB M-PESA, STIMA SACCO' : 'e.g. BRIAN OTIENO'}"></label>
       <div class="tiny muted" style="margin:-6px 0 10px">Used by “Find M-PESA payments” to suggest the transactions that belong to this loan.</div>
+      ${tk ? (() => { const accs = S.accounts.filter(a => !a.archived && a.type !== 'mpesa'); return `<label class="f"><span>Linked account (e.g. the bank that gave the loan)</span><select class="in" name="accountId"><option value="">None — paid by M-PESA or cash</option>${accs.map(a => `<option value="${a.id}" ${e.accountId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+      <label class="check"><input type="checkbox" name="autoPay" ${e.autoPay ? 'checked' : ''}> Instalments are deducted from this account automatically</label>
+      <div class="tiny muted" style="margin:-4px 0 10px">ZAYO then records each instalment from the account on its due date, so the account balance and the loan stay right without bank messages.</div>
+      ${!l && !e.fromTx ? `<label class="check"><input type="checkbox" name="creditAcc" ${e.accountId ? 'checked' : ''}> Add the loan money to the linked account (ZAYO hasn’t seen it arrive)</label>` : ''}`; })() : ''}
       <label class="f"><span>Note</span><input class="in" name="note" value="${esc(e.note || '')}" placeholder="optional"></label>
       <div class="btns"><button class="btn p" type="submit">Save</button></div></form>`, { after: () => calcPreview() });
   }
@@ -4874,15 +4934,23 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
       const l = id ? byId(id) : { id: uid(), direction: form.dataset.dir, payments: [], createdAt: td(), status: 'active' };
       delete l.needsPlan;
       Object.assign(l, x, { name: (fd.get('name') || '').trim(), type: fd.get('type'), personId: fd.get('personId') || '', matchKeyword: (fd.get('matchKeyword') || '').trim(), note: (fd.get('note') || '').trim() });
+      if (fd.has('accountId')) { l.accountId = fd.get('accountId') || ''; l.autoPay = !!l.accountId && fd.get('autoPay') === 'on'; }
+      let credited = null;
+      if (!id && l.accountId && fd.get('creditAcc') === 'on' && !form.dataset.tx) { // the loan money landed in the bank account
+        const S2 = getS(); const t = { id: uid(), type: 'manual', source: 'manual', direction: 'in', amount: l.principal, fee: 0, date: l.startDate + 'T09:00', accountId: l.accountId, party: who(l), note: 'Loan received', category: 'Transfer', subcategory: 'Loan received', verified: true, confidence: 1, method: 'manual', loanId: l.id, createdAt: new Date().toISOString() };
+        S2.transactions.push(t); l.disburseTxId = t.id; credited = t.id;
+      }
       if (l.personId && !l.matchKeyword) { const p = (getS().people || []).find(y => y.id === l.personId); if (p && p.keys && p.keys.length) l.matchKeyword = p.keys.join(', '); }
       if (!id && form.dataset.chama) l.chamaId = form.dataset.chama;
       if (!id) loans().push(l);
       audit(id ? 'Loan edited' : 'Loan added', who(l) + ' · ' + fmt(l.principal));
       const fromTx = !id && form.dataset.tx ? linkTx(l, form.dataset.tx, 'disb') : null;
-      persist(fromTx ? [fromTx] : []); render();
+      const auto = autoDebits();
+      persist([fromTx, credited].filter(Boolean).concat(auto)); render();
+      if (auto.length) toast(auto.length + ' instalment' + (auto.length > 1 ? 's' : '') + ' recorded from ' + accName(l.accountId));
       if (fromTx) { detail(l.id); return toast('Loan created and linked to the payment'); }
       const c = candidates(l);
-      if (!id && (c.disb.length || c.reps.length)) { findSheet(l); toast('Saved. These transactions look like they belong to this loan.'); } else detail(l.id);
+      if (!id && !l.autoPay && (c.disb.length || c.reps.length)) { findSheet(l); toast('Saved. These transactions look like they belong to this loan.'); } else detail(l.id);
     },
     lnPay: (fd, form) => {
       const S = getS(); const l = byId(form.dataset.id); const amount = C.round2(+fd.get('amount') || 0); if (!amount) return;
@@ -4941,7 +5009,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     return C.loanInstalments(S, C.addDays(T, -3650), T, T).filter(x => isTaken(x.loan) && x.remaining > 0.5 && x.row.date < C.dateOnly(T)).length;
   }
 
-  window.FinLoans = { view, after, A, F, IN, derivedEvents, dueSoon, open: (id) => detail(id), tab: (t) => { U.tab = t; }, candidates, link: linkTx, newFromTx: (dir, pre) => loanForm(null, dir, pre) };
+  window.FinLoans = { autoDebits, view, after, A, F, IN, derivedEvents, dueSoon, open: (id) => detail(id), tab: (t) => { U.tab = t; }, candidates, link: linkTx, newFromTx: (dir, pre) => loanForm(null, dir, pre) };
 })();
 </script>
 <script>
