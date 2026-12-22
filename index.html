@@ -221,6 +221,13 @@ table.t th{text-align:left;font-size:11px;color:var(--muted);font-weight:700;let
 table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:top}
 .scrollx{overflow-x:auto}
 .pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:#FAF5EE;border-radius:12px;padding:10px;white-space:pre-wrap;word-break:break-word;color:#4A4238}
+.zsplash{position:fixed;inset:0;z-index:50;background:var(--bg,#F6F0E7);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#1F3D2F}
+.zsplash .zword{font-family:'Space Grotesk',Inter,system-ui,sans-serif;font-weight:700;font-size:28px;letter-spacing:.08em}
+.zsplash .zsub{font-size:13px;color:#6E625A;min-height:18px}
+.zsplash .zbar{width:120px;height:3px;border-radius:3px;background:#E7DCCB;overflow:hidden}.zsplash .zbar span{display:block;width:40%;height:100%;background:#C08A4E;border-radius:3px;animation:zbar 1.2s ease-in-out infinite}
+.zsplash .zcoin{transform-origin:74px 76px;animation:zcoin 1.2s ease-in-out infinite}
+@keyframes zbar{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}@keyframes zcoin{50%{transform:scale(1.25)}}
+@media (prefers-reduced-motion:reduce){.zsplash .zbar span,.zsplash .zcoin{animation:none}}
 .login{min-height:100vh;display:grid;place-items:center;padding:20px;background:var(--bg)}
 .login .box{background:var(--card);border:1px solid var(--line);border-radius:28px;padding:30px 24px;max-width:400px;width:100%;text-align:center;box-shadow:0 20px 50px rgba(60,45,25,.12)}
 .login h1{font-family:var(--serif);font-weight:500;margin:14px 0 6px;font-size:34px;letter-spacing:-.02em;line-height:1.05}
@@ -234,7 +241,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
 <script src="firebase-config.js" onerror="window.ZAYO_FIREBASE_CONFIG=null"></script>
 </head>
 <body>
-<div id="app"></div>
+<div id="app"><div class="zsplash" role="status" aria-label="ZAYO is loading"><svg viewBox="0 0 100 100" width="96" height="96" aria-hidden="true"><path d="M24 25 H75 L27 76" fill="none" stroke="#1F3D2F" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/><circle class="zcoin" cx="74" cy="76" r="11" fill="#C08A4E"/></svg><div class="zword">ZAYO</div><div class="zbar"><span></span></div><div class="zsub">Getting things ready…</div></div></div>
 <script>
 /* ZAYO core engine — pure logic, no DOM. Works in browser (window.FinCore) and Node (module.exports). */
 (function (root) {
@@ -3422,6 +3429,7 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
     const nCustom = Object.keys(S.customCategories || {}).length;
     return `<div style="max-width:760px">
       ${sec('app', '📲', 'App & updates', app ? app.sub : 'Website — always the latest version', N && N.appCard ? N.appCard() : '', app && app.update ? 'New' : '')}
+      ${window.FinLock ? sec('lock', '🔒', 'Security & app lock', window.FinLock.sub(), window.FinLock.settingsBody(), window.FinLock.isOn() ? '' : 'Off') : ''}
       ${sec('profile', '👤', 'Profile & pay', `${esc(st.name || 'Your name')} · payday ${st.payday}${st.expectedSalary ? ' · ' + fmt(st.expectedSalary) : ''}`, profile)}
       ${sec('cats', '🏷️', 'Categories', `${CAT_NAMES.length} categories${nCustom ? ' · ' + nCustom + ' of yours' : ''}`, catCard())}
       ${sec('cloud', '☁️', 'Account & cloud sync', fb ? esc(user.email || 'Signed in') : 'Local mode — this device only', cloud)}
@@ -3800,19 +3808,22 @@ table.t td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:to
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
   // ---------- Boot ----------
+  const splash = (msg) => `<div class="zsplash" role="status" aria-label="ZAYO is loading"><svg viewBox="0 0 100 100" width="96" height="96" aria-hidden="true"><path d="M24 25 H75 L27 76" fill="none" stroke="#1F3D2F" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/><circle class="zcoin" cx="74" cy="76" r="11" fill="#C08A4E"/></svg><div class="zword">ZAYO</div><div class="zbar"><span></span></div><div class="zsub">${esc(msg)}</div></div>`;
   async function boot() {
     if (window.FinNative) Object.assign(A, window.FinNative.A);
     if (window.FinMarkets) { Object.assign(A, window.FinMarkets.A); Object.assign(F, window.FinMarkets.F); Object.assign(IN, window.FinMarkets.IN); }
     if (window.FinPlus) { Object.assign(A, window.FinPlus.A); Object.assign(F, window.FinPlus.F); }
     if (window.FinLinks) { Object.assign(A, window.FinLinks.A); Object.assign(F, window.FinLinks.F); }
     if (window.FinLoans) { Object.assign(A, window.FinLoans.A); Object.assign(F, window.FinLoans.F); Object.assign(IN, window.FinLoans.IN); }
+    if (window.FinLock) { Object.assign(A, window.FinLock.A); Object.assign(F, window.FinLock.F); Object.assign(IN, window.FinLock.IN); }
     getDl();
     store = window.FinStore.pick();
-    app.innerHTML = '<div class="login"><div style="color:#C9D6CB">Loading ZAYO…</div></div>';
+    app.innerHTML = splash('Getting things ready…');
     await store.init(async (u) => {
       user = u;
       if (!u) { S = null; return vLogin(); }
       try {
+        app.innerHTML = splash('Loading your money…');
         const data = await store.load();
         if (!data) { S = null; return vWelcome(); }
         S = normalize(data);
@@ -5588,6 +5599,204 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   const F = { lkTx: (fd, form) => { const t = findTx(form.dataset.id); const rem = document.getElementById('lkRemember'); const ids = link(t, fd.get('v'), rem ? rem.checked : false); toast('Linked'); after(ids, null, t); } };
 
   window.FinLinks = { txCard, suggestCard, suggestions, currentLink, A, F, linkTx: link };
+})();
+</script>
+<script>
+/* ZAYO app lock: PIN (all devices) and fingerprint (Android). Kept on this device only, never synced. */
+(function () {
+  'use strict';
+  const KEY = 'zayo.lock';
+  const Cap = window.Capacitor;
+  const native = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
+  const plug = () => { try { return native ? (Cap.registerPlugin ? Cap.registerPlugin('MpesaSms') : window.capacitorExports.registerPlugin('MpesaSms')) : null; } catch (e) { return null; } };
+  const TIMEOUTS = [[30, 'After 30 seconds away'], [60, 'After 1 minute away'], [300, 'After 5 minutes away'], [-1, 'Only when ZAYO is opened']];
+  const get = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } };
+  const put = (c) => { try { localStorage.setItem(KEY, JSON.stringify(c)); } catch (e) { } };
+  const on = () => { const c = get(); return !!(c.on && c.hash && c.salt); };
+  const UI = () => window.FinUI;
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  const hex = (buf) => Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  async function hashPin(pin, saltHex) {
+    const salt = new Uint8Array(saltHex.match(/../g).map((h) => parseInt(h, 16)));
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+    return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' }, key, 256));
+  }
+  async function setPin(pin) { const c = get(); const s = new Uint8Array(16); crypto.getRandomValues(s); c.salt = hex(s); c.hash = await hashPin(pin, c.salt); c.len = pin.length; c.fails = 0; c.until = 0; put(c); }
+  async function checkPin(pin) { const c = get(); if (!c.salt) return false; return (await hashPin(pin, c.salt)) === c.hash; }
+  const validPin = (p) => /^\d{4,6}$/.test(p) && !/^(\d)\1+$/.test(p) && !'0123456789'.includes(p) && !'9876543210'.includes(p);
+
+  // ---------- Fingerprint (Android) ----------
+  let bioCache = null;
+  async function bioStatus() {
+    if (!native || !plug()) return { available: false, enrolled: false };
+    try { bioCache = await plug().biometricStatus(); } catch (e) { bioCache = { available: false, enrolled: false }; }
+    return bioCache;
+  }
+  async function bioAuth(title) { try { const r = await plug().biometricAuth({ title: title || 'Unlock ZAYO' }); return !!(r && r.ok); } catch (e) { return false; } }
+  async function applySecure() { if (!native || !plug()) return; try { await plug().setSecure({ on: on() && get().secure !== false }); } catch (e) { } }
+
+  // ---------- Lock screen ----------
+  let locked = false, entry = '', hiddenAt = 0, bioBusy = false, tick = null;
+  const MARK = '<svg viewBox="0 0 100 100" width="56" height="56" aria-hidden="true"><path d="M24 25 H75 L27 76" fill="none" stroke="#F6F0E7" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/><circle cx="74" cy="76" r="11" fill="#D9A46A"/></svg>';
+  const FP = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M7 4.6A9 9 0 0 1 20.5 11"/><path d="M3.5 9.5A9 9 0 0 1 5 7"/><path d="M5.5 19A13 13 0 0 1 4 12a8 8 0 0 1 1-3.8"/><path d="M8.5 21A16 16 0 0 1 7 12a5 5 0 0 1 10 0v1"/><path d="M12 12v2a12 12 0 0 0 1.6 6.4"/><path d="M17 16.5a17 17 0 0 0 .6 3.5"/><path d="M20.5 14.5v-1"/></svg>';
+  const BACK = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 5H9l-6 7 6 7h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1z"/><path d="M17 9l-6 6M11 9l6 6"/></svg>';
+  function css() {
+    if (document.getElementById('zlockcss')) return;
+    const s = document.createElement('style'); s.id = 'zlockcss';
+    s.textContent = `#zlock{position:fixed;inset:0;z-index:9999;background:#1F3D2F;color:#F6F0E7;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;font-family:Inter,system-ui,sans-serif;-webkit-user-select:none;user-select:none}
+#zlock h2{margin:0;font:600 18px Inter,system-ui,sans-serif}#zlock .zm{font-size:14px;color:#C9D6CB;min-height:20px;text-align:center}
+#zlock .zd{display:flex;gap:14px;margin:4px 0 8px}#zlock .zd span{width:14px;height:14px;border-radius:50%;border:2px solid #C9D6CB}#zlock .zd span.f{background:#F6F0E7;border-color:#F6F0E7}
+#zlock .zd.shake{animation:zsh .35s}@keyframes zsh{25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
+#zlock .zk{display:grid;grid-template-columns:repeat(3,72px);gap:14px 26px}#zlock .zk button{width:72px;height:72px;border-radius:50%;border:0;background:rgba(246,240,231,.1);color:#F6F0E7;font:500 26px Inter,system-ui,sans-serif;cursor:pointer;display:grid;place-items:center}
+#zlock .zk button:active{background:rgba(246,240,231,.25)}#zlock .zk button.t{background:transparent}#zlock .zk button:disabled{opacity:.35}
+#zlock .zf{background:none;border:0;color:#C9D6CB;font:500 14px Inter,system-ui,sans-serif;text-decoration:underline;cursor:pointer;padding:10px}
+@media (prefers-reduced-motion:reduce){#zlock .zd.shake{animation:none}}`;
+    document.head.appendChild(s);
+  }
+  function waitLeft() { const c = get(); return Math.max(0, Math.ceil(((c.until || 0) - Date.now()) / 1000)); }
+  let note = '', noteUntil = 0;
+  function paint(msg) {
+    const el = document.getElementById('zlock'); if (!el) return;
+    if (msg) { note = msg; noteUntil = Date.now() + 4000; } else if (Date.now() < noteUntil) msg = note;
+    const c = get(); const n = c.len || 4; const w = waitLeft();
+    el.querySelector('.zd').innerHTML = Array.from({ length: n }, (_, i) => `<span class="${i < entry.length ? 'f' : ''}"></span>`).join('');
+    el.querySelector('.zm').textContent = w ? `Too many wrong tries. Try again in ${w} s.` : (msg || (c.bio && bioCache && bioCache.available ? 'Use your fingerprint or enter your PIN' : 'Enter your PIN'));
+    el.querySelectorAll('.zk button[data-k]').forEach((b) => { b.disabled = !!w; });
+  }
+  function lock(reason) {
+    if (!on() || locked) return;
+    locked = true; entry = ''; css();
+    const c = get();
+    const el = document.createElement('div'); el.id = 'zlock'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'ZAYO is locked');
+    const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((k) => `<button type="button" data-k="${k}" aria-label="${k}">${k}</button>`).join('');
+    el.innerHTML = `${MARK}<h2>ZAYO is locked</h2><div class="zd" aria-hidden="true"></div><div class="zm" aria-live="polite"></div>
+      <div class="zk">${keys}<button type="button" class="t" data-bio aria-label="Unlock with fingerprint" ${native && c.bio ? '' : 'style="visibility:hidden"'}>${FP}</button><button type="button" data-k="0" aria-label="0">0</button><button type="button" class="t" data-del aria-label="Delete last digit">${BACK}</button></div>
+      <button type="button" class="zf" data-forgot>Forgot PIN?</button>`;
+    document.body.appendChild(el);
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.k) press(b.dataset.k); else if (b.hasAttribute('data-del')) { entry = entry.slice(0, -1); paint(); }
+      else if (b.hasAttribute('data-bio')) tryBio(); else if (b.hasAttribute('data-forgot')) forgot();
+    });
+    paint();
+    clearInterval(tick); tick = setInterval(() => { if (waitLeft() || document.getElementById('zlock')) paint(); }, 1000);
+    if (native && c.bio) bioStatus().then((s) => { paint(); if (s.available) setTimeout(tryBio, reason === 'start' ? 600 : 250); });
+  }
+  function unlock() {
+    locked = false; entry = ''; clearInterval(tick);
+    const el = document.getElementById('zlock'); if (el) el.remove();
+    const c = get(); c.fails = 0; c.until = 0; put(c);
+  }
+  async function tryBio() {
+    if (bioBusy || !locked) return; bioBusy = true;
+    const ok = await bioAuth('Unlock ZAYO'); bioBusy = false;
+    if (ok) unlock(); else paint('Fingerprint not used — enter your PIN');
+  }
+  let checking = false;
+  async function press(k) {
+    if (checking || waitLeft()) return;
+    const c = get(); const n = c.len || 4;
+    if (entry.length >= n) return;
+    entry += k; paint();
+    if (entry.length < n) return;
+    checking = true; const ok = await checkPin(entry); checking = false;
+    if (ok) return unlock();
+    const c2 = get(); c2.fails = (c2.fails || 0) + 1;
+    if (c2.fails % 5 === 0) c2.until = Date.now() + 30000 * Math.pow(2, c2.fails / 5 - 1);
+    put(c2); entry = '';
+    const d = document.querySelector('#zlock .zd'); if (d) { d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake'); }
+    paint(waitLeft() ? '' : 'Wrong PIN — try again');
+  }
+  document.addEventListener('keydown', (e) => {
+    if (!locked) return;
+    if (/^\d$/.test(e.key)) { press(e.key); e.preventDefault(); } else if (e.key === 'Backspace') { entry = entry.slice(0, -1); paint(); e.preventDefault(); }
+  });
+  function forgot() {
+    const st = UI() && UI().getStore ? UI().getStore() : null; const cloud = st && st.mode === 'firebase';
+    const el = document.getElementById('zlock'); if (!el) return;
+    const box = document.createElement('div');
+    box.style.cssText = 'position:absolute;inset:auto 16px 24px;background:#F6F0E7;color:#2B2620;border-radius:20px;padding:18px;font-size:14px;line-height:1.45';
+    box.innerHTML = cloud
+      ? `<b>Reset your PIN</b><p style="margin:6px 0 12px">Sign out, then sign in again with your Google account. That removes the PIN from this phone. Your data stays safe in your account.</p><div style="display:flex;gap:10px"><button type="button" data-go style="flex:1;padding:12px;border-radius:12px;border:0;background:#1F3D2F;color:#F6F0E7;font-weight:600">Sign out and reset</button><button type="button" data-no style="padding:12px 16px;border-radius:12px;border:1px solid #D8CCBA;background:none">Cancel</button></div>`
+      : `<b>Reset your PIN</b><p style="margin:6px 0 10px">You're not signed in to an account, so the only way back in is to delete ZAYO's data on this device. This can't be undone. Type DELETE to continue.</p><input data-t style="width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid #D8CCBA;margin-bottom:10px" autocomplete="off" aria-label="Type DELETE"><div style="display:flex;gap:10px"><button type="button" data-go style="flex:1;padding:12px;border-radius:12px;border:0;background:#9E3B2E;color:#fff;font-weight:600">Delete data and reset</button><button type="button" data-no style="padding:12px 16px;border-radius:12px;border:1px solid #D8CCBA;background:none">Cancel</button></div>`;
+    el.appendChild(box);
+    box.querySelector('[data-no]').onclick = () => box.remove();
+    box.querySelector('[data-go]').onclick = async () => {
+      if (!cloud) { const t = box.querySelector('[data-t]'); if (t.value.trim() !== 'DELETE') { t.focus(); return; } try { await st.wipe(); } catch (e) { } }
+      try { localStorage.removeItem(KEY); } catch (e) { }
+      applySecure();
+      if (cloud) { try { await st.signOut(); } catch (e) { } }
+      location.reload();
+    };
+  }
+  // Lock again after time away
+  document.addEventListener('visibilitychange', () => {
+    if (!on()) return;
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+    const t = get().timeout ?? 60;
+    if (t >= 0 && hiddenAt && Date.now() - hiddenAt >= t * 1000) lock('resume');
+  });
+
+  // ---------- Settings ----------
+  function settingsBody() {
+    const c = get(); const b = bioCache;
+    if (!on()) return `<p class="small muted" style="margin:0 0 12px">Ask for a PIN${native ? ' or your fingerprint' : ''} every time ZAYO opens, so nobody else using your phone can see your money.</p>
+      <button class="btn p" data-act="lockSetup">Set up a PIN${native ? ' and fingerprint' : ''}</button>`;
+    const tOpt = TIMEOUTS.map(([v, l]) => `<option value="${v}" ${(c.timeout ?? 60) === v ? 'selected' : ''}>${l}</option>`).join('');
+    return `<div class="small" style="margin-bottom:12px"><span class="chip g">On</span> ZAYO asks for your PIN${c.bio ? ' or fingerprint' : ''} when it opens.</div>
+      ${native ? (b && b.available ? `<label class="check"><input type="checkbox" data-act="lockBio" ${c.bio ? 'checked' : ''}> Unlock with fingerprint</label>` : `<div class="tiny muted" style="margin-bottom:8px">${b && b.code === 11 ? 'Add a fingerprint in your phone settings to unlock ZAYO with it.' : 'Fingerprint unlock isn’t available on this phone.'}</div>`) : ''}
+      <label class="f"><span>Lock again</span><select class="in" data-in="lockTimeout">${tOpt}</select></label>
+      ${native ? `<label class="check"><input type="checkbox" data-act="lockSecure" ${c.secure !== false ? 'checked' : ''}> Hide ZAYO in recent apps and block screenshots</label>` : ''}
+      <div class="btns" style="margin-top:10px"><button class="btn" data-act="lockNow">Lock now</button><button class="btn" data-act="lockChange">Change PIN</button><button class="btn ghost" data-act="lockOff">Turn off lock</button></div>
+      <div class="tiny muted" style="margin-top:10px">Your PIN is kept only on this ${native ? 'phone' : 'device'}, scrambled so it can’t be read back. If you forget it, tap “Forgot PIN?” on the lock screen.</div>`;
+  }
+  const pinFields = (pre) => `<label class="f"><span>${pre}PIN (4–6 digits)</span><input class="in" name="pin" type="password" inputmode="numeric" pattern="[0-9]*" minlength="4" maxlength="6" autocomplete="off" required></label>
+    <label class="f"><span>Type it again</span><input class="in" name="pin2" type="password" inputmode="numeric" pattern="[0-9]*" minlength="4" maxlength="6" autocomplete="off" required></label>`;
+  const curField = `<label class="f"><span>Current PIN</span><input class="in" name="cur" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" required></label>`;
+  const A = {
+    lockSetup: async () => {
+      const b = await bioStatus();
+      UI().sheet('Lock ZAYO', `<form data-form="lockSave">${pinFields('New ')}
+        ${native && b.available ? `<label class="check"><input type="checkbox" name="bio" checked> Also unlock with fingerprint</label>` : ''}
+        <div class="tiny muted" style="margin:-2px 0 12px">Avoid easy PINs like 1234 or your birth year.</div>
+        <button class="btn p" type="submit">Turn on lock</button></form>`);
+    },
+    lockChange: () => UI().sheet('Change PIN', `<form data-form="lockSave" data-change="1">${curField}${pinFields('New ')}<button class="btn p" type="submit">Save new PIN</button></form>`),
+    lockOff: () => UI().sheet('Turn off lock', `<form data-form="lockOffSave">${curField}<p class="small muted">Anyone holding your ${native ? 'phone' : 'device'} will then be able to open ZAYO.</p><button class="btn" type="submit">Turn off lock</button></form>`),
+    lockNow: () => { UI().closeSheet && UI().closeSheet(); lock('manual'); },
+    lockBio: async (el) => {
+      const c = get();
+      if (el.checked) { const ok = await bioAuth('Confirm your fingerprint'); if (!ok) { el.checked = false; return UI().toast('Fingerprint not confirmed'); } }
+      c.bio = el.checked; put(c); UI().toast(c.bio ? 'Fingerprint unlock on' : 'Fingerprint unlock off');
+    },
+    lockSecure: (el) => { const c = get(); c.secure = el.checked; put(c); applySecure(); UI().toast(el.checked ? 'ZAYO is hidden in recent apps' : 'ZAYO shows in recent apps'); }
+  };
+  const IN = { lockTimeout: (el) => { const c = get(); if (c.timeout === +el.value) return; c.timeout = +el.value; put(c); UI().toast('Saved'); } };
+  const F = {
+    lockSave: async (fd, form) => {
+      const pin = String(fd.get('pin') || ''), pin2 = String(fd.get('pin2') || '');
+      if (form.dataset.change && !(await checkPin(String(fd.get('cur') || '')))) return UI().toast('Current PIN is wrong');
+      if (!validPin(pin)) return UI().toast('Use 4–6 digits, not all the same or in a row');
+      if (pin !== pin2) return UI().toast('The two PINs don’t match');
+      const first = !on();
+      await setPin(pin);
+      const c = get();
+      if (first) { c.on = true; c.timeout = c.timeout ?? 60; c.secure = c.secure ?? true; if (fd.get('bio') === 'on') { const ok = await bioAuth('Confirm your fingerprint'); c.bio = ok; if (!ok) UI().toast('Fingerprint not confirmed — PIN only for now'); } }
+      put(c); applySecure();
+      if (UI().audit) UI().audit(first ? 'App lock turned on' : 'App PIN changed', first ? (c.bio ? 'PIN and fingerprint' : 'PIN') : '');
+      UI().closeSheet(); UI().render(); UI().toast(first ? 'ZAYO is locked with your PIN' : 'PIN changed');
+    },
+    lockOffSave: async (fd) => {
+      if (!(await checkPin(String(fd.get('cur') || '')))) return UI().toast('Wrong PIN');
+      try { localStorage.removeItem(KEY); } catch (e) { } applySecure();
+      if (UI().audit) UI().audit('App lock turned off', '');
+      UI().closeSheet(); UI().render(); UI().toast('App lock is off');
+    }
+  };
+  // Lock as early as possible, before any money shows
+  if (on()) { if (document.body) lock('start'); else document.addEventListener('DOMContentLoaded', () => lock('start')); }
+  applySecure(); bioStatus();
+  window.FinLock = { A, F, IN, settingsBody, isOn: on, lock, sub: () => on() ? ('On' + (get().bio ? ' · PIN and fingerprint' : ' · PIN')) : 'Off — anyone with your phone can open ZAYO' };
 })();
 </script>
 </body>
