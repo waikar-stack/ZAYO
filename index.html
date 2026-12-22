@@ -5609,7 +5609,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   const Cap = window.Capacitor;
   const native = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
   const plug = () => { try { return native ? (Cap.registerPlugin ? Cap.registerPlugin('MpesaSms') : window.capacitorExports.registerPlugin('MpesaSms')) : null; } catch (e) { return null; } };
-  const TIMEOUTS = [[30, 'After 30 seconds away'], [60, 'After 1 minute away'], [300, 'After 5 minutes away'], [-1, 'Only when ZAYO is opened']];
+  const TIMEOUTS = [[0, 'Every time you open ZAYO'], [30, 'After 30 seconds away'], [60, 'After 1 minute away'], [300, 'After 5 minutes away'], [-1, 'Only when ZAYO is opened']];
   const get = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } };
   const put = (c) => { try { localStorage.setItem(KEY, JSON.stringify(c)); } catch (e) { } };
   const on = () => { const c = get(); return !!(c.on && c.hash && c.salt); };
@@ -5621,7 +5621,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
     return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' }, key, 256));
   }
-  async function setPin(pin) { const c = get(); const s = new Uint8Array(16); crypto.getRandomValues(s); c.salt = hex(s); c.hash = await hashPin(pin, c.salt); c.len = pin.length; c.fails = 0; c.until = 0; put(c); }
+  async function setPin(pin) { const c = get(); const s = new Uint8Array(16); crypto.getRandomValues(s); c.salt = hex(s); c.hash = await hashPin(pin, c.salt); c.len = pin.length; c.fails = 0; c.until = 0; c.v2 = 1; put(c); }
   async function checkPin(pin) { const c = get(); if (!c.salt) return false; return (await hashPin(pin, c.salt)) === c.hash; }
   const validPin = (p) => /^\d{4,6}$/.test(p) && !/^(\d)\1+$/.test(p) && !'0123456789'.includes(p) && !'9876543210'.includes(p);
 
@@ -5730,11 +5730,16 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     };
   }
   // Lock again after time away
+  // A tap in ZAYO just before it goes to the background means ZAYO itself opened something
+  // (permission request, file picker, installer, Google sign-in): coming back from that doesn't lock.
+  let lastTap = 0, ownAway = false;
+  document.addEventListener('pointerdown', () => { if (!locked) lastTap = Date.now(); }, true);
   document.addEventListener('visibilitychange', () => {
     if (!on()) return;
-    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
-    const t = get().timeout ?? 60;
-    if (t >= 0 && hiddenAt && Date.now() - hiddenAt >= t * 1000) lock('resume');
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); ownAway = Date.now() - lastTap < 1500; return; }
+    const t = get().timeout ?? 0; const away = hiddenAt ? Date.now() - hiddenAt : 0; hiddenAt = 0;
+    if (ownAway && away < 10 * 60e3) { ownAway = false; return; }
+    if (t >= 0 && away >= Math.max(1, t) * 1000) lock('resume');
   });
 
   // ---------- Settings ----------
@@ -5742,8 +5747,8 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     const c = get(); const b = bioCache;
     if (!on()) return `<p class="small muted" style="margin:0 0 12px">Ask for a PIN${native ? ' or your fingerprint' : ''} every time ZAYO opens, so nobody else using your phone can see your money.</p>
       <button class="btn p" data-act="lockSetup">Set up a PIN${native ? ' and fingerprint' : ''}</button>`;
-    const tOpt = TIMEOUTS.map(([v, l]) => `<option value="${v}" ${(c.timeout ?? 60) === v ? 'selected' : ''}>${l}</option>`).join('');
-    return `<div class="small" style="margin-bottom:12px"><span class="chip g">On</span> ZAYO asks for your PIN${c.bio ? ' or fingerprint' : ''} when it opens.</div>
+    const tOpt = TIMEOUTS.map(([v, l]) => `<option value="${v}" ${(c.timeout ?? 0) === v ? 'selected' : ''}>${l}</option>`).join('');
+    return `<div class="small" style="margin-bottom:12px"><span class="chip g">On</span> ZAYO asks for your PIN${c.bio ? ' or fingerprint' : ''} ${(c.timeout ?? 0) === 0 ? 'every time you open it' : 'when it opens'}.</div>
       ${native ? (b && b.available ? `<label class="check"><input type="checkbox" data-act="lockBio" ${c.bio ? 'checked' : ''}> Unlock with fingerprint</label>` : `<div class="tiny muted" style="margin-bottom:8px">${b && b.code === 11 ? 'Add a fingerprint in your phone settings to unlock ZAYO with it.' : 'Fingerprint unlock isn’t available on this phone.'}</div>`) : ''}
       <label class="f"><span>Lock again</span><select class="in" data-in="lockTimeout">${tOpt}</select></label>
       ${native ? `<label class="check"><input type="checkbox" data-act="lockSecure" ${c.secure !== false ? 'checked' : ''}> Hide ZAYO in recent apps and block screenshots</label>` : ''}
@@ -5781,7 +5786,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
       const first = !on();
       await setPin(pin);
       const c = get();
-      if (first) { c.on = true; c.timeout = c.timeout ?? 60; c.secure = c.secure ?? true; if (fd.get('bio') === 'on') { const ok = await bioAuth('Confirm your fingerprint'); c.bio = ok; if (!ok) UI().toast('Fingerprint not confirmed — PIN only for now'); } }
+      if (first) { c.on = true; c.timeout = c.timeout ?? 0; c.secure = c.secure ?? true; if (fd.get('bio') === 'on') { const ok = await bioAuth('Confirm your fingerprint'); c.bio = ok; if (!ok) UI().toast('Fingerprint not confirmed — PIN only for now'); } }
       put(c); applySecure();
       if (UI().audit) UI().audit(first ? 'App lock turned on' : 'App PIN changed', first ? (c.bio ? 'PIN and fingerprint' : 'PIN') : '');
       UI().closeSheet(); UI().render(); UI().toast(first ? 'ZAYO is locked with your PIN' : 'PIN changed');
@@ -5794,6 +5799,7 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
     }
   };
   // Lock as early as possible, before any money shows
+  (() => { const c = get(); if (c.on && !c.v2) { c.timeout = 0; c.v2 = 1; put(c); } })();
   if (on()) { if (document.body) lock('start'); else document.addEventListener('DOMContentLoaded', () => lock('start')); }
   applySecure(); bioStatus();
   window.FinLock = { A, F, IN, settingsBody, isOn: on, lock, sub: () => on() ? ('On' + (get().bio ? ' · PIN and fingerprint' : ' · PIN')) : 'Off — anyone with your phone can open ZAYO' };
