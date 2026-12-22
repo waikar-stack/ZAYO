@@ -294,6 +294,68 @@ jobs:
                   }
               }
 
+              /** Can this phone unlock ZAYO with a fingerprint (or face)? code 11 = none enrolled. */
+              @PluginMethod
+              public void biometricStatus(PluginCall call) {
+                  JSObject o = new JSObject();
+                  try {
+                      androidx.biometric.BiometricManager bm = androidx.biometric.BiometricManager.from(getContext());
+                      int r = bm.canAuthenticate(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK);
+                      o.put("available", r == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS);
+                      o.put("code", r);
+                  } catch (Exception e) {
+                      o.put("available", false);
+                      o.put("code", -1);
+                  }
+                  call.resolve(o);
+              }
+
+              /** Shows Android's own fingerprint prompt. Resolves {ok:true} only when the owner's fingerprint is recognised. */
+              @PluginMethod
+              public void biometricAuth(PluginCall call) {
+                  String title = call.getString("title", "Unlock ZAYO");
+                  android.app.Activity a = getActivity();
+                  if (!(a instanceof androidx.fragment.app.FragmentActivity)) { call.reject("Fingerprint not available"); return; }
+                  androidx.fragment.app.FragmentActivity act = (androidx.fragment.app.FragmentActivity) a;
+                  act.runOnUiThread(() -> {
+                      try {
+                          java.util.concurrent.Executor ex = androidx.core.content.ContextCompat.getMainExecutor(act);
+                          androidx.biometric.BiometricPrompt p = new androidx.biometric.BiometricPrompt(act, ex, new androidx.biometric.BiometricPrompt.AuthenticationCallback() {
+                              @Override
+                              public void onAuthenticationSucceeded(androidx.biometric.BiometricPrompt.AuthenticationResult result) {
+                                  JSObject o = new JSObject(); o.put("ok", true); call.resolve(o);
+                              }
+                              @Override
+                              public void onAuthenticationError(int code, CharSequence msg) {
+                                  JSObject o = new JSObject(); o.put("ok", false); o.put("code", code); o.put("message", String.valueOf(msg)); call.resolve(o);
+                              }
+                          });
+                          androidx.biometric.BiometricPrompt.PromptInfo info = new androidx.biometric.BiometricPrompt.PromptInfo.Builder()
+                              .setTitle(title)
+                              .setSubtitle("Touch the fingerprint sensor")
+                              .setNegativeButtonText("Use PIN")
+                              .setAllowedAuthenticators(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                              .build();
+                          p.authenticate(info);
+                      } catch (Exception e) {
+                          call.reject("Fingerprint not available");
+                      }
+                  });
+              }
+
+              /** While the app lock is on: hide ZAYO's screen in recent apps and block screenshots. */
+              @PluginMethod
+              public void setSecure(PluginCall call) {
+                  boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+                  android.app.Activity act = getActivity();
+                  if (act == null) { call.resolve(); return; }
+                  act.runOnUiThread(() -> {
+                      if (on) act.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                      else act.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                      call.resolve();
+                  });
+              }
+
               /** Downloads a ZAYO release APK (only from this project's own GitHub releases) and opens Android's installer. */
               @PluginMethod
               public void installUpdate(PluginCall call) {
@@ -567,6 +629,10 @@ jobs:
                       minifyEnabled false
                   }
               }
+          }
+
+          dependencies {
+              implementation "androidx.biometric:biometric:1.1.0"
           }
           GRADLE
           echo "${{ secrets.ZAYO_KEYSTORE_BASE64 }}" | base64 -d > android/app/zayo-release.jks
