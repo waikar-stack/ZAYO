@@ -7,7 +7,7 @@ name: Deploy to Firebase Hosting
 on:
   push:
     branches: [main]
-    paths: ['index.html', 'firebase-config.js', 'capacitor.js', 'firebase.json', '.github/workflows/firebase-hosting.yml']
+    paths: ['index.html', 'privacy.html', 'terms.html', 'delete-account.html', 'legal.css', 'firebase-config.js', 'capacitor.js', 'firebase.json', '.github/workflows/firebase-hosting.yml']
   workflow_dispatch:
 
 jobs:
@@ -18,7 +18,7 @@ jobs:
       - name: Collect the web app files
         run: |
           mkdir -p public
-          cp index.html firebase-config.js capacitor.js public/
+          cp index.html privacy.html terms.html delete-account.html legal.css firebase-config.js capacitor.js public/
       - uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
