@@ -4460,30 +4460,43 @@ else if (typeof window !== 'undefined') window.ZayoParsers = ZayoParsers;
   // ---------- App updates: checks this app's GitHub releases and installs a newer APK ----------
   const REPO = 'waikar-stack/ZAYO';
   const upd = { current: 0, latest: null, checking: false, checkedAt: 0, busy: false };
+  /** Reads a release file from github.com (not GitHub's API, which allows only 60 checks an hour per network
+   *  and answers 403 when a mobile network shares one address between many phones). Native HTTP avoids CORS. */
+  async function getJson(url) {
+    const Cap = window.Capacitor; const http = Cap && Cap.Plugins && Cap.Plugins.CapacitorHttp;
+    if (http) {
+      const r = await http.request({ url: url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), method: 'GET', headers: { Accept: 'application/json' }, responseType: 'text' });
+      if (r.status !== 200) { const e = new Error('GitHub answered ' + r.status); e.status = r.status; throw e; }
+      return typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    }
+    const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) { const e = new Error('GitHub answered ' + r.status); e.status = r.status; throw e; } return r.json();
+  }
+  const why = (e) => e && (e.status === 403 || e.status === 429) ? 'GitHub is limiting checks from your network right now. Try again in an hour.' : e && /fail|network|resolve|timeout/i.test(e.message || '') ? 'No internet connection.' : 'Could not check for updates (' + (e.message || e) + ').';
   async function checkUpdate(manual) {
     if (!native || !Sms || upd.checking) return;
+    // Automatic checks at most every 6 hours; tapping "Check for updates" always checks.
+    try { if (!manual && Date.now() - (+localStorage.getItem('zayo.updCheckedAt') || 0) < 6 * 3600e3) { const c = JSON.parse(localStorage.getItem('zayo.updLatest') || 'null'); if (c) { upd.latest = c; if (!upd.current) { const info = await Sms.appInfo(); upd.current = +info.versionCode || 0; } if (c.n > upd.current) showBar(); } return; } } catch (e) { }
     upd.checking = true; if (manual) X().render();
     try {
       if (!upd.current) { const info = await Sms.appInfo(); upd.current = +info.versionCode || 0; }
-      const r = await fetch('https://api.github.com/repos/' + REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' });
-      if (!r.ok) throw new Error('GitHub answered ' + r.status);
-      const j = await r.json(); const n = +(String(j.tag_name || '').match(/(\d+)$/) || [])[1] || 0;
-      const apk = (j.assets || []).find(a => /\.apk$/i.test(a.name || ''));
-      upd.latest = n && apk ? { n, url: apk.browser_download_url, size: apk.size, date: j.published_at, notes: await releaseNotes(j) } : null;
+      let v;
+      try { v = await getJson('https://github.com/' + REPO + '/releases/latest/download/version.json'); }
+      catch (e) { if (e.status !== 404) throw e; v = null; }
+      if (v && v.n && v.url) {
+        const notes = (v.changes || []).filter(c => c.n > upd.current).flatMap(c => c.notes || []).slice(0, 10);
+        upd.latest = { n: +v.n, url: v.url, size: v.size, date: v.date, notes };
+      } else {
+        // Releases made before version.json existed: fall back to the API once.
+        const j = await getJson('https://api.github.com/repos/' + REPO + '/releases/latest');
+        const n = +(String(j.tag_name || '').match(/(\d+)$/) || [])[1] || 0; const apk = (j.assets || []).find(a => /\.apk$/i.test(a.name || ''));
+        upd.latest = n && apk ? { n, url: apk.browser_download_url, size: apk.size, date: j.published_at, notes: [] } : null;
+      }
       upd.checkedAt = Date.now();
+      try { localStorage.setItem('zayo.updCheckedAt', String(upd.checkedAt)); localStorage.setItem('zayo.updLatest', JSON.stringify(upd.latest)); } catch (e) { }
       if (upd.latest && upd.latest.n > upd.current) { showBar(); if (manual) updateSheet(); }
       else if (manual) X().toast('You have the latest version (1.0.' + upd.current + ')');
-    } catch (e) { if (manual) X().toast('Could not check for updates: ' + (e.message || e)); }
+    } catch (e) { if (manual) X().toast(why(e)); }
     upd.checking = false; X().render();
-  }
-  /** What changed: the commit messages since the installed version (public GitHub API, no sign-in). */
-  async function releaseNotes(rel) {
-    try {
-      const r = await fetch('https://api.github.com/repos/' + REPO + '/commits?per_page=15', { cache: 'no-store' }); if (!r.ok) return [];
-      const since = upd.current ? await fetch('https://api.github.com/repos/' + REPO + '/releases/tags/build-' + upd.current).then(x => x.ok ? x.json() : null).catch(() => null) : null;
-      const from = since && since.published_at ? since.published_at : null;
-      return (await r.json()).filter(c => !from || c.commit.committer.date > from).map(c => String(c.commit.message || '').split('\n')[0]).filter(m => m && !/^(Add files via upload|Delete |Create |Update )/i.test(m)).slice(0, 8);
-    } catch (e) { return []; }
   }
   function showBar() {
     const v = upd.latest; if (!v) return;
