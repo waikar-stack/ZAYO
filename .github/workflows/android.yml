@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 60
 
       - uses: actions/setup-node@v4
         with:
@@ -652,11 +654,39 @@ jobs:
           name: ZAYO-1.0.${{ github.run_number }}
           path: ZAYO-1.0.${{ github.run_number }}.apk
 
+      - name: Write version.json (what the app's update check reads; no GitHub API limits)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release download --repo "$REPO" --pattern version.json --dir prev 2>/dev/null || echo "No earlier version.json"
+          python3 - <<'PY'
+          import json, os, re, subprocess, datetime
+          n = int(os.environ['RUN']); repo = os.environ['REPO']
+          apk = f"ZAYO-1.0.{n}.apk"
+          prev = {}
+          try: prev = json.load(open('prev/version.json'))
+          except Exception: pass
+          rng = f"{prev['sha']}..HEAD" if prev.get('sha') and subprocess.run(['git', 'cat-file', '-e', prev['sha']]).returncode == 0 else '-1'
+          msgs = subprocess.run(['git', 'log', '--format=%s', rng], capture_output=True, text=True).stdout.splitlines()
+          skip = re.compile(r'^(Add files via upload|Delete |Create |Update |Merge )', re.I)
+          notes = [m.strip() for m in msgs if m.strip() and not skip.match(m)][:8]
+          changes = [{'n': n, 'notes': notes}] + [c for c in prev.get('changes', []) if c.get('n', 0) < n][:19]
+          v = {'n': n, 'name': f"1.0.{n}", 'url': f"https://github.com/{repo}/releases/download/build-{n}/{apk}",
+               'size': os.path.getsize(apk), 'date': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'),
+               'sha': subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip(), 'changes': changes}
+          json.dump(v, open('version.json', 'w'), indent=1)
+          print(json.dumps(v, indent=1))
+          PY
+
       - name: Publish APK (Releases page)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: ZAYO 1.0.${{ github.run_number }}
           body: Android build from commit ${{ github.sha }}. Download the .apk below on your phone to install or update.
-          files: ZAYO-1.0.${{ github.run_number }}.apk
+          files: |
+            ZAYO-1.0.${{ github.run_number }}.apk
+            version.json
           make_latest: true
